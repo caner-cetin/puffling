@@ -86,6 +86,13 @@ typedef struct {
 	int *cur, *next;        /* layer ids */
 	float leg1Start;
 	const char *ruler;
+	int sweep;
+	int goalPlat;
+	float goalPoint[3];
+	int hasGoalPoint;
+	float maxSpeed;
+	int seedPlat;
+	float seedPos[3];
 } chain;
 
 static float chainAngNorm( float a ) {
@@ -98,6 +105,158 @@ static float chainAngNorm( float a ) {
 
 static int wpSame( const chainWp *a, const chainWp *b ) {
 	return hypotf( a->x - b->x, a->y - b->y ) < 2.0f && fabsf( a->z - b->z ) < 2.0f;
+}
+
+/* The swept platform edges as the chain's line. The route's A* prices a
+ * flight at a speed rung and can dead-end; the sweep already holds every
+ * platform pair a real pmove flight connected, with its quickest flight's
+ * ends. A Dijkstra over the pairs gives the line; the chain still flies
+ * the pmove, so the line is only geometry. */
+static int chainBuildSwept( chain *c ) {
+	platWorld *pw = c->pw;
+	const simWorld *w = pw->w;
+	int n = pw->nPlats, i, e, start = c->seedPlat, goal = c->goalPlat;
+	float *dist;
+	int *prev, *pe, *done, *ids;
+	int m = 0, nw = 0, cap = 0, v;
+	chainWp *wp = NULL;
+	if ( start < 0 || start >= n ) return 0;
+	printf( "chain: swept path start %d goal %d, %d edges, maxSpeed %.0f\n",
+		start, goal, pw->nEdges, (double)( c->maxSpeed ) );
+	if ( goal < 0 ) {
+		float fc[3], best = 1e30f;
+		if ( c->hasGoalPoint ) {
+			for ( i = 0; i < 3; i++ ) fc[i] = c->goalPoint[i];
+		} else {
+			for ( i = 0; i < 3; i++ ) fc[i] = ( w->finishMins[i] + w->finishMaxs[i] ) * 0.5f;
+		}
+		for ( i = 0; i < n; i++ ) {
+			const platform *p = &pw->plats[i];
+			float dx = 0, dy = 0, dz = 0, d;
+			if ( fc[0] < p->mins[0] ) dx = p->mins[0] - fc[0];
+			else if ( fc[0] > p->maxs[0] ) dx = fc[0] - p->maxs[0];
+			if ( fc[1] < p->mins[1] ) dy = p->mins[1] - fc[1];
+			else if ( fc[1] > p->maxs[1] ) dy = fc[1] - p->maxs[1];
+			if ( fc[2] < p->mins[2] ) dz = p->mins[2] - fc[2];
+			else if ( fc[2] > p->maxs[2] ) dz = fc[2] - p->maxs[2];
+			d = sqrtf( dx * dx + dy * dy + dz * dz );
+			if ( d < best ) { best = d; goal = i; }
+		}
+	}
+	dist = malloc( ( size_t )n * sizeof( float ) );
+	prev = malloc( ( size_t )n * sizeof( int ) );
+	pe = malloc( ( size_t )n * sizeof( int ) );
+	done = malloc( ( size_t )n * sizeof( int ) );
+	ids = malloc( ( size_t )( CHAIN_MAX_EDGES + 8 ) * sizeof( int ) );
+	if ( !dist || !prev || !pe || !done || !ids ) {
+		free( dist ); free( prev ); free( pe ); free( done ); free( ids );
+		return 0;
+	}
+	for ( i = 0; i < n; i++ ) { dist[i] = 1e30f; prev[i] = -1; pe[i] = -1; done[i] = 0; }
+	dist[start] = 0.0f;
+	for ( ;; ) {
+		int u = -1;
+		float bd = 1e30f;
+		for ( i = 0; i < n; i++ )
+			if ( !done[i] && dist[i] < bd ) { bd = dist[i]; u = i; }
+		if ( u < 0 ) break;
+		done[u] = 1;
+		for ( e = 0; e < pw->nEdges; e++ ) {
+			const platEdge *ed = &pw->edges[e];
+			float nd;
+			if ( ed->from != u || ed->to < 0 || ed->to >= n ) continue;
+			if ( ed->minSpeed > c->maxSpeed ) continue;
+			nd = dist[u] + ed->minTicks * ( float )simStepMs;
+			if ( nd < dist[ed->to] ) {
+				dist[ed->to] = nd;
+				prev[ed->to] = u;
+				pe[ed->to] = e;
+			}
+		}
+	}
+	if ( goal < 0 || dist[goal] >= 1e29f ) {
+		int closePlat = -1;
+		float closeD = 1e30f, fc[3];
+		if ( c->hasGoalPoint ) {
+			for ( i = 0; i < 3; i++ ) fc[i] = c->goalPoint[i];
+		} else {
+			for ( i = 0; i < 3; i++ ) fc[i] = ( w->finishMins[i] + w->finishMaxs[i] ) * 0.5f;
+		}
+		for ( i = 0; i < n; i++ ) {
+			const platform *p = &pw->plats[i];
+			float dx = 0, dy = 0, dz = 0, d;
+			if ( dist[i] >= 1e29f ) continue;
+			if ( fc[0] < p->mins[0] ) dx = p->mins[0] - fc[0];
+			else if ( fc[0] > p->maxs[0] ) dx = fc[0] - p->maxs[0];
+			if ( fc[1] < p->mins[1] ) dy = p->mins[1] - fc[1];
+			else if ( fc[1] > p->maxs[1] ) dy = fc[1] - p->maxs[1];
+			if ( fc[2] < p->mins[2] ) dz = p->mins[2] - fc[2];
+			else if ( fc[2] > p->maxs[2] ) dz = fc[2] - p->maxs[2];
+			d = sqrtf( dx * dx + dy * dy + dz * dz );
+			if ( d < closeD ) { closeD = d; closePlat = i; }
+		}
+		if ( closePlat >= 0 ) {
+			const platform *cp = &pw->plats[closePlat];
+			printf( "chain: no swept path to platform %d; closest reachable is %d (%s) at %.0f %.0f %.0f, %.0f units from the goal\n",
+				goal, closePlat, cp->kind,
+				(double)( ( cp->mins[0] + cp->maxs[0] ) * 0.5f ),
+				(double)( ( cp->mins[1] + cp->maxs[1] ) * 0.5f ),
+				(double)( cp->mins[2] ),
+				(double)( closeD ) );
+		} else {
+			printf( "chain: no swept path from platform %d to the goal\n", start );
+		}
+		free( dist ); free( prev ); free( pe ); free( done ); free( ids );
+		return 0;
+	}
+	for ( v = goal; v != start; v = prev[v] ) {
+		if ( v < 0 || prev[v] < 0 || m >= CHAIN_MAX_EDGES ) {
+			free( dist ); free( prev ); free( pe ); free( done ); free( ids );
+			return 0;
+		}
+		ids[m++] = pe[v];
+	}
+	for ( i = 0; i < m / 2; i++ ) { int t = ids[i]; ids[i] = ids[m - 1 - i]; ids[m - 1 - i] = t; }
+	free( dist ); free( prev ); free( pe ); free( done );
+	{
+		int k;
+		for ( k = -1; k < m; k++ ) {
+			float x, y, z;
+			int plat;
+			if ( k < 0 ) {
+				x = c->seedPos[0]; y = c->seedPos[1]; z = c->seedPos[2]; plat = start;
+			} else {
+				const platEdge *ed = &pw->edges[ids[k]];
+				/* the launch point first, then the landing */
+				x = ed->launch[0]; y = ed->launch[1]; z = ed->launch[2]; plat = ed->from;
+				if ( nw == 0 || !wpSame( &wp[nw - 1], &( chainWp ){ .x = x, .y = y, .z = z } ) || wp[nw - 1].plat != plat ) {
+					if ( nw == cap ) { cap = cap ? cap * 2 : 64; wp = realloc( wp, ( size_t )cap * sizeof( *wp ) ); }
+					memset( &wp[nw], 0, sizeof( wp[nw] ) );
+					wp[nw].x = x; wp[nw].y = y; wp[nw].z = z; wp[nw].cell = -1; wp[nw].plat = plat; nw++;
+				}
+				x = ed->land[0]; y = ed->land[1]; z = ed->land[2]; plat = ed->to;
+			}
+			if ( nw == 0 || !wpSame( &wp[nw - 1], &( chainWp ){ .x = x, .y = y, .z = z } ) || wp[nw - 1].plat != plat ) {
+				if ( nw == cap ) { cap = cap ? cap * 2 : 64; wp = realloc( wp, ( size_t )cap * sizeof( *wp ) ); }
+				memset( &wp[nw], 0, sizeof( wp[nw] ) );
+				wp[nw].x = x; wp[nw].y = y; wp[nw].z = z; wp[nw].cell = -1; wp[nw].plat = plat; nw++;
+			}
+		}
+	}
+	free( ids );
+	if ( nw < 2 ) { free( wp ); return 0; }
+	{
+		float arc = 0.0f;
+		for ( i = 1; i < nw; i++ ) {
+			float dx = wp[i].x - wp[i - 1].x, dy = wp[i].y - wp[i - 1].y;
+			arc += sqrtf( dx * dx + dy * dy );
+			wp[i].arc = arc;
+		}
+	}
+	c->wp = wp;
+	c->nWp = nw;
+	printf( "chain: swept line of %d waypoints over %d platform edges\n", nw, m );
+	return 1;
 }
 
 /* A tool-generated line (the nav ruler) as the chain's waypoints. The
@@ -145,9 +304,25 @@ static int chainLoadRuler( const char *path, chainWp **outWp, int *outN ) {
 static int chainBuildWaypoints( chain *c ) {
 	platWorld *pw = c->pw;
 	const simWorld *w = pw->w;
-	int i, n = 0, cap = pw->routeLen + 8;
-	chainWp *wp = malloc( ( size_t )cap * sizeof( chainWp ) );
+	int i, n = 0, cap;
+	chainWp *wp;
 	float arc = 0.0f;
+	if ( c->ruler ) {
+		if ( !chainLoadRuler( c->ruler, &c->wp, &c->nWp ) ) {
+			fprintf( stderr, "platforms: cannot read the chain ruler %s\n", c->ruler );
+			return 0;
+		}
+		return c->nWp > 1;
+	}
+	if ( c->sweep ) {
+		if ( !chainBuildSwept( c ) ) {
+			fprintf( stderr, "platforms: no swept path from the seed platform\n" );
+			return 0;
+		}
+		return c->nWp > 1;
+	}
+	cap = pw->routeLen + 8;
+	wp = malloc( ( size_t )cap * sizeof( chainWp ) );
 	if ( !wp ) return 0;
 	memset( wp, 0, ( size_t )cap * sizeof( chainWp ) );
 	for ( i = 0; i < pw->routeLen && n < cap; i++ ) {
@@ -1163,6 +1338,10 @@ void platChainDefaults( platChainCfg *c ) {
 	c->seed = NULL;
 	c->seedTicks = 0;
 	c->ruler = NULL;
+	c->sweep = 0;
+	c->goalPlat = -1;
+	c->hasGoalPoint = 0;
+	c->maxSpeed = 1600.0f;
 	c->verbose = 1;
 }
 
@@ -1224,7 +1403,7 @@ int platChain( platWorld *pw, const platChainCfg *cfg, const char *planOut, cons
 		}
 	}
 
-	if ( !cfg->ruler && ( !pw->route || pw->routeLen <= 0 ) ) {
+	if ( !cfg->ruler && !cfg->sweep && ( !pw->route || pw->routeLen <= 0 ) ) {
 		if ( platRoute( pw, NULL, NULL ) < 0 ) {
 			fprintf( stderr, "platforms: the chain needs a route and the route search failed\n" );
 			return -1;
@@ -1238,6 +1417,13 @@ int platChain( platWorld *pw, const platChainCfg *cfg, const char *planOut, cons
 	c.partialEdges = cfg->partialEdges;
 	c.verbose = cfg->verbose;
 	c.ruler = cfg->ruler;
+	c.sweep = cfg->sweep;
+	c.goalPlat = cfg->goalPlat;
+	for ( i = 0; i < 3; i++ ) c.goalPoint[i] = cfg->goalPoint[i];
+	c.hasGoalPoint = cfg->hasGoalPoint;
+	c.maxSpeed = cfg->maxSpeed > 0.0f ? cfg->maxSpeed : 1600.0f;
+	c.seedPlat = chainStandPlat( &c, &entry );
+	for ( i = 0; i < 3; i++ ) c.seedPos[i] = entry.ps.origin[i];
 	if ( !chainBuildWaypoints( &c ) ) {
 		fprintf( stderr, "platforms: the route line is too short to chain\n" );
 		free( c.wp );

@@ -151,6 +151,11 @@ typedef struct {
 	const char *seed;       /* a plan to resume from instead of a windup */
 	int seedTicks;
 	const char *ruler;      /* a tool-generated line to guide the chain */
+	int sweep;              /* build the line from the swept platform edges */
+	int goalPlat;           /* stop the swept path at this platform, -1 finish */
+	float goalPoint[3];     /* or at the platform nearest this point */
+	int hasGoalPoint;
+	float maxSpeed;         /* ignore swept edges slower than this */
 	int verbose;
 } platChainCfg;
 

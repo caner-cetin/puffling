@@ -1303,6 +1303,15 @@ int platformsMain( const simWorld *w, int argc, char **argv ) {
 		else if ( !strcmp( argv[i], "--verify" ) ) verify = 1;
 		else if ( !strcmp( argv[i], "--chain" ) && i + 1 < argc ) chainOut = argv[++i];
 		else if ( !strcmp( argv[i], "--chain-ruler" ) && i + 1 < argc ) chainCfg.ruler = argv[++i];
+		else if ( !strcmp( argv[i], "--chain-sweep" ) ) { chainCfg.sweep = 1; sweep = 1; }
+		else if ( !strcmp( argv[i], "--chain-goal" ) && i + 1 < argc ) chainCfg.goalPlat = atoi( argv[++i] );
+		else if ( !strcmp( argv[i], "--chain-goal-point" ) && i + 3 < argc ) {
+			chainCfg.goalPoint[0] = (float)(atof( argv[++i] ));
+			chainCfg.goalPoint[1] = (float)(atof( argv[++i] ));
+			chainCfg.goalPoint[2] = (float)(atof( argv[++i] ));
+			chainCfg.hasGoalPoint = 1;
+		}
+		else if ( !strcmp( argv[i], "--chain-max-speed" ) && i + 1 < argc ) chainCfg.maxSpeed = (float)(atof( argv[++i] ));
 		else if ( !strcmp( argv[i], "--chain-report" ) && i + 1 < argc ) chainReport = argv[++i];
 		else if ( !strcmp( argv[i], "--chain-width" ) && i + 1 < argc ) chainCfg.width = atoi( argv[++i] );
 		else if ( !strcmp( argv[i], "--chain-edges" ) && i + 1 < argc ) chainCfg.maxEdges = atoi( argv[++i] );
