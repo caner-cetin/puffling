@@ -1130,6 +1130,52 @@ int platChain( platWorld *pw, const platChainCfg *cfg, const char *planOut, cons
 	int ok;
 
 	(void )reportOut;
+	memset( &windup, 0, sizeof( windup ) );
+	memset( &out, 0, sizeof( out ) );
+	simInitPlayer( pw->w, &entry );
+	if ( cfg->seed && cfg->seedTicks > 0 ) {
+		plan sp = planParse( cfg->seed );
+		int done = 0, r, k;
+		for ( r = 0; r < sp.count && done < cfg->seedTicks; r++ )
+			for ( k = 0; k < sp.rows[r].ticks && done < cfg->seedTicks; k++, done++ ) {
+				simCmd cmd;
+				planRowCmd( &sp.rows[r], k, &cmd );
+				simStep( pw->w, &entry, &cmd );
+				planPush( &windup, 1, cmd.forward, cmd.right, cmd.up, cmd.yaw, cmd.pitch, cmd.attack );
+			}
+		planFree( &sp );
+		printf( "chain: seeded from %s after %d ticks at %.0f %.0f, %.0f ups, started %d\n",
+			cfg->seed, done, entry.ps.origin[0], entry.ps.origin[1], simXY( &entry.ps ), entry.started );
+		pw->hasRouteFrom = 1;
+		pw->routeFrom[0] = entry.ps.origin[0];
+		pw->routeFrom[1] = entry.ps.origin[1];
+		pw->routeFromSpeed = simXY( &entry.ps );
+		pw->hasRouteFromHeading = pw->routeFromSpeed > 1.0f;
+		pw->routeFromHeading = ( float )( atan2f( entry.ps.velocity[1], entry.ps.velocity[0] ) * 180.0 / M_PI );
+	} else if ( cfg->windupTicks > 0 ) {
+		float dirX, dirY, gateX, gateY;
+		float cx = ( pw->w->startMins[0] + pw->w->startMaxs[0] ) * 0.5f;
+		float cy = ( pw->w->startMins[1] + pw->w->startMaxs[1] ) * 0.5f;
+		dirX = cx - pw->w->spawnOrigin[0];
+		dirY = cy - pw->w->spawnOrigin[1];
+		{
+			float l = sqrtf( dirX * dirX + dirY * dirY );
+			if ( l < 1.0f ) { dirX = 0.0f; dirY = 1.0f; }
+			else { dirX /= l; dirY /= l; }
+		}
+		gateX = cx + dirX * 140.0f;
+		gateY = cy + dirY * 140.0f;
+		if ( searchPrestart( pw->w, gateX, gateY, 0.0f, 0.0f, dirX, dirY, 96,
+			cfg->windupTicks, &windup, &entry ) > 0 ) {
+			printf( "chain: windup crosses at %.0f ups, %.0f %.0f, %d ticks\n",
+				simXY( &entry.ps ), entry.ps.origin[0], entry.ps.origin[1], windup.count );
+		} else {
+			fprintf( stderr, "chain: no windup crossed the start line; chaining from the spawn\n" );
+			memset( &windup, 0, sizeof( windup ) );
+			simInitPlayer( pw->w, &entry );
+		}
+	}
+
 	if ( !pw->route || pw->routeLen <= 0 ) {
 		if ( platRoute( pw, NULL, NULL ) < 0 ) {
 			fprintf( stderr, "platforms: the chain needs a route and the route search failed\n" );
@@ -1167,45 +1213,6 @@ int platChain( platWorld *pw, const platChainCfg *cfg, const char *planOut, cons
 		if ( c.leg1Start < 0.0f ) c.leg1Start = 0.0f;
 	}
 
-	memset( &windup, 0, sizeof( windup ) );
-	memset( &out, 0, sizeof( out ) );
-	simInitPlayer( pw->w, &entry );
-	if ( cfg->seed && cfg->seedTicks > 0 ) {
-		plan sp = planParse( cfg->seed );
-		int done = 0, r, k;
-		for ( r = 0; r < sp.count && done < cfg->seedTicks; r++ )
-			for ( k = 0; k < sp.rows[r].ticks && done < cfg->seedTicks; k++, done++ ) {
-				simCmd cmd;
-				planRowCmd( &sp.rows[r], k, &cmd );
-				simStep( pw->w, &entry, &cmd );
-				planPush( &windup, 1, cmd.forward, cmd.right, cmd.up, cmd.yaw, cmd.pitch, cmd.attack );
-			}
-		planFree( &sp );
-		printf( "chain: seeded from %s after %d ticks at %.0f %.0f, %.0f ups, started %d\n",
-			cfg->seed, done, entry.ps.origin[0], entry.ps.origin[1], simXY( &entry.ps ), entry.started );
-	} else if ( cfg->windupTicks > 0 ) {
-		float dirX, dirY, gateX, gateY;
-		float cx = ( pw->w->startMins[0] + pw->w->startMaxs[0] ) * 0.5f;
-		float cy = ( pw->w->startMins[1] + pw->w->startMaxs[1] ) * 0.5f;
-		dirX = cx - pw->w->spawnOrigin[0];
-		dirY = cy - pw->w->spawnOrigin[1];
-		{
-			float l = sqrtf( dirX * dirX + dirY * dirY );
-			if ( l < 1.0f ) { dirX = 0.0f; dirY = 1.0f; }
-			else { dirX /= l; dirY /= l; }
-		}
-		gateX = cx + dirX * 140.0f;
-		gateY = cy + dirY * 140.0f;
-		if ( searchPrestart( pw->w, gateX, gateY, 0.0f, 0.0f, dirX, dirY, 96,
-			cfg->windupTicks, &windup, &entry ) > 0 ) {
-			printf( "chain: windup crosses at %.0f ups, %.0f %.0f, %d ticks\n",
-				simXY( &entry.ps ), entry.ps.origin[0], entry.ps.origin[1], windup.count );
-		} else {
-			fprintf( stderr, "chain: no windup crossed the start line; chaining from the spawn\n" );
-			memset( &windup, 0, sizeof( windup ) );
-			simInitPlayer( pw->w, &entry );
-		}
-	}
 	if ( !entry.started ) printf( "chain: the root is before the start line\n" );
 
 	ok = chainBest( &c, &windup, &entry, &out, &ms, &edges );

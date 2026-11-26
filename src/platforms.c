@@ -1274,8 +1274,8 @@ int platformsMain( const simWorld *w, int argc, char **argv ) {
 	float wpX = 0, wpY = 0, wpR = 0, wpStep = 1.0f;
 	float cellBox[4] = { 0, 0, 0, 0 };
 	int hasCells = 0, hasFaces = 0, hasWf = 0, wfSpeed = 8, hasWp = 0;
-	float routeFromX = 0, routeFromY = 0;
-	int hasRouteFrom = 0;
+	float routeFromX = 0, routeFromY = 0, routeFromSpeed = 0, routeFromHeading = 0;
+	int hasRouteFrom = 0, hasRouteFromHeading = 0;
 	const char *wpPlan = NULL;
 	int i, doRoute = 0, sweep = 0, hasNear = 0, hasFl = 0, flSpeed = 4, verify = 0, rc = 0;
 	const char *chainOut = NULL, *chainReport = NULL;
@@ -1297,6 +1297,8 @@ int platformsMain( const simWorld *w, int argc, char **argv ) {
 		else if ( !strcmp( argv[i], "--route-from" ) && i + 2 < argc ) {
 			routeFromX = (float)(atof( argv[++i] )); routeFromY = (float)(atof( argv[++i] )); hasRouteFrom = 1;
 		}
+		else if ( !strcmp( argv[i], "--route-speed" ) && i + 1 < argc ) routeFromSpeed = (float)(atof( argv[++i] ));
+		else if ( !strcmp( argv[i], "--route-heading" ) && i + 1 < argc ) { routeFromHeading = (float)(atof( argv[++i] )); hasRouteFromHeading = 1; }
 		else if ( !strcmp( argv[i], "--verify" ) ) verify = 1;
 		else if ( !strcmp( argv[i], "--chain" ) && i + 1 < argc ) { chainOut = argv[++i]; doRoute = 1; }
 		else if ( !strcmp( argv[i], "--chain-report" ) && i + 1 < argc ) chainReport = argv[++i];
@@ -1356,6 +1358,9 @@ int platformsMain( const simWorld *w, int argc, char **argv ) {
 		pw->hasRouteFrom = 1;
 		pw->routeFrom[0] = routeFromX;
 		pw->routeFrom[1] = routeFromY;
+		pw->routeFromSpeed = routeFromSpeed;
+		pw->hasRouteFromHeading = hasRouteFromHeading;
+		pw->routeFromHeading = routeFromHeading;
 	}
 	if ( hasNear ) printNear( pw, nearX, nearY, nearR );
 	if ( hasCells ) printCells( pw, cellBox[0], cellBox[1], cellBox[2], cellBox[3] );

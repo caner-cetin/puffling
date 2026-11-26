@@ -1122,8 +1122,12 @@ int platRoute( platWorld *pw, const char *rulerOut, const char *landingsOut ) {
 			if ( d < bestD ) { bestD = d; best = i; }
 		}
 		if ( best >= 0 ) {
-			for ( hb = 0; hb < STATE_HEADINGS; hb++ )
-				relax( &s, best, pw->prm.startSpeed, hb * 360.0f / STATE_HEADINGS, 0.0f, -1, 0, pw->sites[best].cell );
+			float rsp = pw->routeFromSpeed > 0.0f ? pw->routeFromSpeed : pw->prm.startSpeed;
+			if ( pw->hasRouteFromHeading )
+				relax( &s, best, rsp, pw->routeFromHeading, 0.0f, -1, 0, pw->sites[best].cell );
+			else
+				for ( hb = 0; hb < STATE_HEADINGS; hb++ )
+					relax( &s, best, rsp, hb * 360.0f / STATE_HEADINGS, 0.0f, -1, 0, pw->sites[best].cell );
 			starts++;
 		}
 	}
