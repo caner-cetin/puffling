@@ -266,7 +266,7 @@ Run `puffling` with no arguments for the built-in usage list.
 | `nav` | Recast navigation graph; `--build` writes the cache |
 | `ruler` | automatic ruler from the collision model |
 | `platforms` | floors as platforms, real pmove flights, a landing-chain route |
-| `launch` | the slowest speed at which a launch lands, swept over speed and yaw |
+| `launch` | the slowest speed at which a launch lands, or an exact nav-edge policy replay |
 | `arc` | jump schedules from a point or a replayed prefix, including grounded CPM doubles |
 | `ob` | overbounce band survey or one exact walk-off test |
 | `windup` | windup search before the start line |
@@ -284,6 +284,20 @@ Run `puffling` with no arguments for the built-in usage list.
 | `course` | a beam from the world start through a refs line |
 
 `tools/survey.sh` ranks a list of BSPs by the `envelope` summary.
+
+A nav launch edge stores the policy that flew it: the view offset from the
+site heading (`steer`: 0 none, 1 back, 2 view +90, 3 view -90, 4 forward)
+and `pre` 1 when the jump press follows one ground tick. The ruler prints
+both on the `# launch at ...` line. Replay that edge exactly:
+
+    ./build/release/puffling launch build/data/kragle-funrun.bsp \
+      --from 6891 -3421 3672.125 --yaw 248 --speed 1400 --steer 2 --pre 0 \
+      --to 7083 -4813 3672.125 --trace --out build/plans/kragle-edge-1400-yaw248.tas
+
+The first form sweeps speed and yaw and finds the slowest landing. The
+`--steer`/`--pre` form flies one stored nav policy, prints the landing move
+and peak, checks `--to`, and can write the exact plan. A nav edge is a route
+link only after this replay lands on its node.
 
 For a launch from an existing run, replay the prefix instead of reconstructing
 its speed and heading:

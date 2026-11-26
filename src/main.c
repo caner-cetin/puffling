@@ -160,6 +160,7 @@ int main( int argc, char **argv ) {
 			"  puffling nav <bsp> [--build] [--out ruler.txt] [--field0 F.png] [--field1 F.png] [--zmin Z] [--zmax Z] [--cell U] [--max-gap-speed V] [--max-launch-speed V] [--pads] [--no-hurt] [--movers] [--threads N] [--apex A|measured]\n"
 			"  puffling envelope <bsp> [--route R] [--speed V] [--window W] [--nav-out R] [--launches]\n"
 			"  puffling launch <bsp> --from x y z --yaw Y --to x y z [--radius R] [--min V] [--max V] [--step V] [--spread D] [--jump-ticks N] [--out plan.tas]\n"
+			"  puffling launch <bsp> --from x y z --yaw Y --speed V --steer N --pre 0|1 [--ticks N] [--to x y z] [--trace] [--out plan.tas]\n"
 			"  puffling arc <bsp> --from x y z --yaw Y --speed S [--jump1 N] [--jump2 N] [--bounce] [--strafe] [--box x0 x1 y0 y1 z0 z1] [--out plan.tas]\n"
 			"  puffling arc <bsp> --prefix plan.tas --prefix-ticks N --yaw Y [--policies --jump-ticks N --jump2-ticks N --require-double --csv F] [--box x0 x1 y0 y1 z0 z1] [--out full-plan.tas]\n"
 			"  puffling windup <bsp> --gate x y --to x y [--width N] [--ticks N] [--full] [--out plan.tas]\n"

@@ -5,6 +5,14 @@
  *   puffling launch <bsp> --from x y z --yaw Y --to x y z [--radius R]
  *                      [--min V] [--max V] [--step V] [--spread D] [--yaw-step D]
  *                      [--jump-ticks N] [--out plan.tas]
+ *   puffling launch <bsp> --from x y z --yaw Y --speed V --steer N --pre 0|1
+ *                      [--ticks N] [--to x y z] [--trace] [--out plan.tas]
+ *
+ * The second form replays the policy nav stored on a launch edge: the
+ * steer offset of the air-control view and the jump pre (one ground tick
+ * before the press). It flies one takeoff, prints the landing, and can
+ * write the exact plan. Without it a nav launch annotation cannot be
+ * checked, and an edge the pmove never flies must not enter a route.
  *
  * nav's launch edges come from a ladder of eight speeds, a jump on the
  * first tick at one yaw, and four air controls, so the speed a route file
@@ -114,6 +122,90 @@ static void launchWritePlan( const char *path, const float *from, float speed,
 	fclose( f );
 }
 
+/* ---- the nav launch policy, replayed exactly ----
+ *
+ * nav's launchFly stores the steer offset and the jump pre in the edge,
+ * but its ruler used to print only the speed and yaw. The policy is:
+ * the first ground move has no forward input; after it the jump press is
+ * applied (pre 1) or was already applied on the first move (pre 0), and
+ * from then on the view is the site yaw plus the steer offset with
+ * forward held. That is why an edge can land where a straight arc from
+ * the same site cannot. This replay is move-for-move the same loop, so a
+ * nav edge can be checked before a route uses it. */
+static float launchSteerOffset( int steer ) {
+	switch ( steer ) {
+	case 1: return 180.0f;
+	case 2: return 90.0f;
+	case 3: return -90.0f;
+	case 4: return 0.0f;
+	default: return 0.0f;
+	}
+}
+
+static int launchEdgeFly( const simWorld *w, const float *from, float yaw, float speed,
+	int steer, int pre, int ticks, int trace, plan *rec, float *peakZ,
+	float *landing, float *landingSpeed ) {
+	simPlayer p;
+	simCmd cmd;
+	float rad = yaw * ( float )M_PI / 180.0f;
+	int k;
+	simPlacePlayer( w, &p, from, yaw );
+	p.ps.groundEntityNum = ENTITYNUM_WORLD;
+	p.ps.velocity[0] = cosf( rad ) * speed;
+	p.ps.velocity[1] = sinf( rad ) * speed;
+	p.ps.velocity[2] = 0.0f;
+	p.trigSteps = -1;
+	if ( rec ) {
+		rec->hasSpawnOverride = qtrue;
+		VectorCopy( from, rec->spawnOrigin );
+		rec->spawnYaw = yaw;
+		rec->spawnVelocity[0] = p.ps.velocity[0];
+		rec->spawnVelocity[1] = p.ps.velocity[1];
+		rec->spawnVelocity[2] = 0.0f;
+		rec->spawnGround = 1;
+		rec->spawnJumpTime = 0;
+		rec->spawnFlags = 0;
+		rec->spawnPmTime = 0;
+		rec->spawnStarted = 0;
+		rec->spawnStartStep = 0;
+		rec->spawnSteps = 0;
+	}
+	memset( &cmd, 0, sizeof( cmd ) );
+	cmd.yaw = yaw;
+	cmd.up = pre ? 0 : 127;
+	*peakZ = p.ps.origin[2];
+	for ( k = 0; k < ticks; k++ ) {
+		if ( rec ) planPushW( rec, 1, cmd.forward, cmd.right, cmd.up, cmd.yaw, cmd.pitch, cmd.attack, cmd.weapon );
+		if ( trace && k % 6 == 0 )
+			printf( "  %4d  %9.1f %9.1f %8.1f  sp %6.1f  vz %7.1f  %s\n",
+				k, (double)(p.ps.origin[0]), (double)(p.ps.origin[1]), (double)(p.ps.origin[2]),
+				(double)(simXY( &p.ps )), (double)(p.ps.velocity[2]), simGrounded( &p.ps ) ? "ground" : "air" );
+		simStep( w, &p, &cmd );
+		if ( p.dead ) return -1;
+		if ( p.ps.origin[2] > *peakZ ) *peakZ = p.ps.origin[2];
+		if ( k == 0 ) {
+			cmd.up = pre ? 127 : 0;
+			if ( steer ) {
+				cmd.forward = 127;
+				cmd.yaw = yaw + launchSteerOffset( steer );
+			}
+		}
+		if ( k == 1 && pre ) cmd.up = 0;
+		if ( k >= 3 && simGrounded( &p.ps ) ) {
+			VectorCopy( p.ps.origin, landing );
+			*landingSpeed = simXY( &p.ps );
+			if ( trace )
+				printf( "  %4d  %9.1f %9.1f %8.1f  sp %6.1f  vz %7.1f  ground (landing)\n",
+					k, (double)(p.ps.origin[0]), (double)(p.ps.origin[1]), (double)(p.ps.origin[2]),
+					(double)(*landingSpeed), (double)(p.ps.velocity[2]) );
+			return k + 1;
+		}
+		if ( p.ps.origin[2] < from[2] - 2000.0f ) return -1;
+	}
+	return -1;
+}
+
+
 float launchSlowest( const simWorld *w, const float *from, float yaw, const float *to,
 	float radius, float vmin, float vmax, float vstep, float spread, float yawStep,
 	int jumpTicks, int verbose, launchPolicy *bestOut, int *landedOut ) {
@@ -155,9 +247,10 @@ int launchMain( const simWorld *w, int argc, char **argv ) {
 	float from[3] = { 0 }, to[3] = { 0 }, yaw = 0.0f;
 	float radius = 64.0f, vmin = 320.0f, vmax = 2000.0f, vstep = 25.0f;
 	float spread = 30.0f, yawStep = 5.0f;
-	int jumpTicks = 12, haveFrom = 0, haveTo = 0, i;
+	int jumpTicks = 12, haveFrom = 0, haveTo = 0, haveYaw = 0, i;
 	const char *out = NULL;
-	float speed;
+	float speed = 0.0f;
+	int haveSpeed = 0, steer = -1, pre = -1, ticks = 240, trace = 0;
 	launchPolicy best;
 	int landed = 0;
 
@@ -168,7 +261,7 @@ int launchMain( const simWorld *w, int argc, char **argv ) {
 		} else if ( !strcmp( argv[i], "--to" ) && i + 3 < argc ) {
 			to[0] = (float)(atof( argv[i + 1] )); to[1] = (float)(atof( argv[i + 2] )); to[2] = (float)(atof( argv[i + 3] ));
 			i += 3; haveTo = 1;
-		} else if ( !strcmp( argv[i], "--yaw" ) && i + 1 < argc ) yaw = (float)(atof( argv[++i] ));
+		} else if ( !strcmp( argv[i], "--yaw" ) && i + 1 < argc ) { yaw = (float)(atof( argv[++i] )); haveYaw = 1; }
 		else if ( !strcmp( argv[i], "--radius" ) && i + 1 < argc ) radius = (float)(atof( argv[++i] ));
 		else if ( !strcmp( argv[i], "--min" ) && i + 1 < argc ) vmin = (float)(atof( argv[++i] ));
 		else if ( !strcmp( argv[i], "--max" ) && i + 1 < argc ) vmax = (float)(atof( argv[++i] ));
@@ -176,12 +269,65 @@ int launchMain( const simWorld *w, int argc, char **argv ) {
 		else if ( !strcmp( argv[i], "--spread" ) && i + 1 < argc ) spread = (float)(atof( argv[++i] ));
 		else if ( !strcmp( argv[i], "--yaw-step" ) && i + 1 < argc ) yawStep = (float)(atof( argv[++i] ));
 		else if ( !strcmp( argv[i], "--jump-ticks" ) && i + 1 < argc ) jumpTicks = atoi( argv[++i] );
+		else if ( !strcmp( argv[i], "--steer" ) && i + 1 < argc ) steer = atoi( argv[++i] );
+		else if ( !strcmp( argv[i], "--pre" ) && i + 1 < argc ) pre = atoi( argv[++i] );
+		else if ( !strcmp( argv[i], "--speed" ) && i + 1 < argc ) { speed = (float)(atof( argv[++i] )); haveSpeed = 1; }
+		else if ( !strcmp( argv[i], "--ticks" ) && i + 1 < argc ) ticks = atoi( argv[++i] );
+		else if ( !strcmp( argv[i], "--trace" ) ) trace = 1;
 		else if ( !strcmp( argv[i], "--out" ) && i + 1 < argc ) out = argv[++i];
 		else {
 			fprintf( stderr, "launch: unknown option %s\n", argv[i] );
 			return 2;
 		}
 	}
+
+	/* --steer/--pre select the nav policy replay: one takeoff from the
+	 * site, not a speed sweep. The nav edge's speed and heading are the
+	 * inputs, so a ruler edge can be checked move for move. */
+	if ( steer >= 0 || pre >= 0 ) {
+		plan rec;
+		float peak = 0.0f, landing[3] = { 0 }, landSpeed = 0.0f;
+		int moves;
+		if ( steer < 0 ) steer = 0;
+		if ( pre < 0 ) pre = 0;
+		if ( !haveFrom || !haveYaw || !haveSpeed || speed <= 0.0f || ticks <= 0
+			|| steer > 4 || pre > 1 ) {
+			fprintf( stderr, "launch --steer needs --from x y z --yaw Y --speed V [--pre 0|1] [--ticks N]\n" );
+			return 2;
+		}
+		printf( "launch-edge: %s, cpm, %d ms, from %.3f %.3f %.3f yaw %.3f speed %.3f steer %d pre %d\n",
+			w->name, simStepMs, (double)(from[0]), (double)(from[1]), (double)(from[2]),
+			(double)(yaw), (double)(speed), steer, pre );
+		memset( &rec, 0, sizeof( rec ) );
+		moves = launchEdgeFly( w, from, yaw, speed, steer, pre, ticks, trace, out ? &rec : NULL,
+			&peak, landing, &landSpeed );
+		if ( moves < 0 ) {
+			printf( "launch-edge: no landing in %d moves, peak %.3f\n", ticks, (double)(peak) );
+			planFree( &rec );
+			return 1;
+		}
+		printf( "launch-edge: landing move %d at %.3f %.3f %.3f, speed %.3f ups, peak %.3f\n",
+			moves, (double)(landing[0]), (double)(landing[1]), (double)(landing[2]),
+			(double)(landSpeed), (double)(peak) );
+		if ( haveTo ) {
+			float miss = hypotf( landing[0] - to[0], landing[1] - to[1] );
+			int on = miss <= radius && fabsf( landing[2] - to[2] ) <= 8.0f;
+			printf( "launch-edge: target %.3f %.3f %.3f, horizontal miss %.3f, vertical %.3f%s\n",
+				(double)(to[0]), (double)(to[1]), (double)(to[2]), (double)(miss),
+				(double)(landing[2] - to[2]), on ? "  ON TARGET" : "" );
+			if ( !on ) {
+				planFree( &rec );
+				return 1;
+			}
+		}
+		if ( out ) {
+			planWriteExact( &rec, out );
+			printf( "launch-edge: wrote %s (%d rows)\n", out, rec.count );
+		}
+		planFree( &rec );
+		return 0;
+	}
+
 	if ( !haveFrom || !haveTo || vstep <= 0.0f || yawStep <= 0.0f ) {
 		fprintf( stderr, "launch needs --from x y z --to x y z\n" );
 		return 2;
