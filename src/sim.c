@@ -1,0 +1,924 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#include "sim.h"
+#include "contactclass.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+
+static simWorld *s_world;
+
+int simStepMs = SIM_STEP_MS;
+
+int simGravity = 800;
+
+void simSetGravity( int value ) {
+	if ( value > 0 && value < 4000 ) simGravity = value;
+}
+
+int simCrashMode = SIM_CRASH_NORMAL;
+float simSlamSpeed = 150.0f;
+
+/* the pmove's velocity during the trace callback: read for the closing
+ * speed, never written. NULL means the trace is not a pmove move (a
+ * probe from the tool, the rocket flight), so it records no contact. */
+static _Thread_local const playerState_t *simTracePs;
+
+/* every blocking trace of the last step, in call order. The pmove makes
+ * at most about eleven per step (ground, four slide bumps, three step-up
+ * probes, four slide bumps again, step-down); sixteen is a safe cap and
+ * a step that somehow makes more keeps the first sixteen, which is the
+ * conservative choice: it can only miss a later contact, never invent
+ * one. */
+typedef struct {
+	float fraction;
+	vec3_t normal;
+	qboolean startsolid, allsolid;
+	int contents, surfaceFlags, entityNum;
+	float closing;
+} simCand;
+#define SIM_CAND_MAX 16
+static _Thread_local simCand simCands[SIM_CAND_MAX];
+static _Thread_local int simCandCount;
+
+_Thread_local simContact simStepContact;
+_Thread_local simContact simLastContact;
+
+static void simRecordContact( const trace_t *tr ) {
+	simCand *c;
+	float closing;
+	if ( !simTracePs ) return;
+	if ( tr->fraction >= 1.0f && !tr->startsolid && !tr->allsolid ) return;
+	if ( simCandCount >= SIM_CAND_MAX ) return;
+	c = &simCands[simCandCount++];
+	c->fraction = tr->fraction;
+	VectorCopy( tr->plane.normal, c->normal );
+	c->startsolid = tr->startsolid;
+	c->allsolid = tr->allsolid;
+	c->contents = tr->contents;
+	c->surfaceFlags = tr->surfaceFlags;
+	c->entityNum = tr->entityNum;
+	closing = -( simTracePs->velocity[0] * c->normal[0]
+		+ simTracePs->velocity[1] * c->normal[1]
+		+ simTracePs->velocity[2] * c->normal[2] );
+	c->closing = closing > 0.0f ? closing : 0.0f;
+}
+
+static void simFillContact( simContact *out, const simCand *c ) {
+	out->hit = qtrue;
+	out->fraction = c->fraction;
+	VectorCopy( c->normal, out->normal );
+	out->startsolid = c->startsolid;
+	out->allsolid = c->allsolid;
+	out->contents = c->contents;
+	out->surfaceFlags = c->surfaceFlags;
+	out->entityNum = c->entityNum;
+	out->closing = c->closing;
+}
+
+/* Classify the step from its contacts. loss is the speed the step really
+ * removed along the contact's normal, capped by the closing speed the
+ * trace saw: a clip the pmove undoes (PM_StepSlideMove restores start_v,
+ * PM_SlideMove restores primal_velocity while pm_time runs) leaves zero,
+ * which is exactly the difference between a wall and a skim. */
+static void simClassifyStep( simPlayer *p, const vec3_t preOrigin, const vec3_t preVelocity,
+	float preSpeed ) {
+	vec3_t dv;
+	int i, bestWall = -1;
+	float bestLoss = -1.0f, bestWallLoss = 0.0f;
+	float zDelta;
+	simContact wallBest;
+	memset( &simStepContact, 0, sizeof( simStepContact ) );
+	memset( &simLastContact, 0, sizeof( simLastContact ) );
+	memset( &wallBest, 0, sizeof( wallBest ) );
+	simStepContact.steps = p->steps;
+	simLastContact.steps = p->steps;
+	if ( !simCandCount ) return;
+	VectorSubtract( p->ps.velocity, preVelocity, dv );
+	zDelta = p->ps.origin[2] - preOrigin[2];
+	for ( i = 0; i < simCandCount; i++ ) {
+		const simCand *c = &simCands[i];
+		float loss = dv[0] * c->normal[0] + dv[1] * c->normal[1] + dv[2] * c->normal[2];
+		simContact k;
+		if ( loss < 0.0f ) loss = 0.0f;
+		if ( loss > c->closing ) loss = c->closing;
+		memset( &k, 0, sizeof( k ) );
+		simFillContact( &k, c );
+		k.steps = p->steps;
+		k.loss = loss;
+		k.preSpeed = preSpeed;
+		k.postSpeed = simXY( &p->ps );
+		k.zDelta = zDelta;
+		k.pmTime = ( p->ps.pm_flags & PMF_TIME_LAND ) ? p->ps.pm_time : 0;
+		VectorCopy( p->ps.origin, k.origin );
+		k.cls = simContactClassify( c->entityNum, c->contents, c->normal[2],
+			loss, zDelta, simSlamSpeed );
+		simLastContact = k;
+		/* the most speed removed along a plane: the contact that
+		 * explains the step. A tie means nothing was clipped, and then
+		 * the wall-like contact is the informative one (a stair riser
+		 * over the probes around it). */
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wfloat-equal"
+		/* Equal loss is the deliberate normal-direction tie-break. */
+		if ( !simStepContact.hit || k.loss > bestLoss
+			|| ( k.loss == bestLoss
+				&& fabsf( k.normal[2] ) < fabsf( simStepContact.normal[2] ) ) ) {
+#pragma clang diagnostic pop
+			bestLoss = k.loss;
+			simStepContact = k;
+		}
+		/* a floor's loss is the fall the landing always spends, and a
+		 * ceiling's is vertical: neither is a wall. A classified wall
+		 * stays decisive even when a landing in the same step removed
+		 * more. */
+		if ( k.cls == SIM_CONTACT_WALL && k.loss > bestWallLoss ) {
+			bestWall = i;
+			bestWallLoss = k.loss;
+			wallBest = k;
+		}
+	}
+	if ( bestWall >= 0 )
+		simStepContact = wallBest;
+}
+
+/* ---- pmove glue: the world through the same calls qagame makes ---- */
+
+static void simTrace( trace_t *results, const vec3_t start, const vec3_t mins, const vec3_t maxs,
+	const vec3_t end, int passEntityNum, int contentMask ) {
+	( void )passEntityNum;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wcast-qual"
+	/* CM_BoxTrace's mins/maxs are not const, but it only reads them. */
+	CM_BoxTrace( results, start, end, ( float * )mins, ( float * )maxs, 0, contentMask, qfalse );
+#pragma clang diagnostic pop
+	/* sv_world.c marks the hit after CM_BoxTrace; pmove reads entityNum */
+	results->entityNum = results->fraction != 1.0f ? ENTITYNUM_WORLD : ENTITYNUM_NONE;
+	simRecordContact( results );
+}
+
+static int simPointContents( const vec3_t point, int passEntityNum ) {
+	( void ) passEntityNum;
+	return CM_PointContents( point, 0 );
+}
+
+void simTraceBox( trace_t *tr, const vec3_t start, const vec3_t end,
+	const vec3_t mins, const vec3_t maxs, int mask ) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wcast-qual"
+	/* CM_BoxTrace's mins/maxs are not const, but it only reads them. */
+	CM_BoxTrace( tr, start, end, ( float * )mins, ( float * )maxs, 0, mask, qfalse );
+#pragma clang diagnostic pop
+	tr->entityNum = tr->fraction != 1.0f ? ENTITYNUM_WORLD : ENTITYNUM_NONE;
+}
+
+int simGrounded( const playerState_t *ps ) {
+	return ps->groundEntityNum != ENTITYNUM_NONE;
+}
+
+float simXY( const playerState_t *ps ) {
+	return sqrtf( ps->velocity[0] * ps->velocity[0] + ps->velocity[1] * ps->velocity[1] );
+}
+
+/* ---- entity string: spawn point and the timer triggers ---- */
+
+typedef struct {
+	char classname[64], targetname[64], target[64], model[32], origin[96];
+	float angle;
+	int spawnflags;
+	int damage;
+	float speed, height, phase;   /* func_bobbing: cycle seconds, amplitude, offset */
+} simEnt;
+
+/* Parse "key" "value" pairs of one { ... } block into *e. */
+static void simParseBlock( const char *block, simEnt *e ) {
+	const char *p = block;
+	memset( e, 0, sizeof( *e ) );
+	while ( ( p = strchr( p, '"' ) ) != NULL ) {
+		char key[64], value[128];
+		const char *q;
+		p++;
+		q = strchr( p, '"' );
+		if ( !q ) break;
+		if ( ( size_t )( q - p ) >= sizeof( key ) ) { p = q + 1; continue; }
+		memcpy( key, p, (size_t)( q - p ) );
+		key[q - p] = '\0';
+		p = q + 1;
+		/* skip to the value's opening quote, then read to its closing one */
+		q = strchr( p, '"' );
+		if ( !q ) break;
+		p = q + 1;
+		q = strchr( p, '"' );
+		if ( !q ) break;
+		if ( ( size_t )( q - p ) >= sizeof( value ) ) { p = q + 1; continue; }
+		memcpy( value, p, (size_t)( q - p ) );
+		value[q - p] = '\0';
+		p = q + 1;
+		if ( !strcmp( key, "classname" ) ) Q_strncpyz( e->classname, value, sizeof( e->classname ) );
+		else if ( !strcmp( key, "targetname" ) ) Q_strncpyz( e->targetname, value, sizeof( e->targetname ) );
+		else if ( !strcmp( key, "target" ) ) Q_strncpyz( e->target, value, sizeof( e->target ) );
+		else if ( !strcmp( key, "model" ) ) Q_strncpyz( e->model, value, sizeof( e->model ) );
+		else if ( !strcmp( key, "origin" ) ) Q_strncpyz( e->origin, value, sizeof( e->origin ) );
+		else if ( !strcmp( key, "angle" ) ) e->angle = (float)(atof( value ));
+		else if ( !strcmp( key, "yaw" ) ) e->angle = (float)(atof( value ));
+		else if ( !strcmp( key, "spawnflags" ) ) e->spawnflags = atoi( value );
+		else if ( !strcmp( key, "dmg" ) ) e->damage = atoi( value );
+		else if ( !strcmp( key, "speed" ) ) e->speed = (float)(atof( value ));
+		else if ( !strcmp( key, "height" ) ) e->height = (float)(atof( value ));
+		else if ( !strcmp( key, "phase" ) ) e->phase = (float)(atof( value ));
+		if ( getenv( "PUFFLING_VERBOSE" ) )
+			printf( "  pair key='%s' value='%s'\n", key, value );
+	}
+}
+
+static void simParseOrigin( const char *text, vec3_t out ) {
+	float x = 0, y = 0, z = 0;
+	if ( sscanf( text ? text : "", "%f %f %f", &x, &y, &z ) != 3 ) {
+		Com_Error( ERR_DROP, "unparsable entity origin: %s", text ? text : "(null)" );
+	}
+	VectorSet( out, x, y, z );
+}
+
+/* Where the game puts an item: g_items.c FinishSpawningItem traces a
+ * 15-unit cube down from the map origin and rests the item on the floor,
+ * unless spawnflag 1 (suspended) keeps it in the air. Pickups are measured
+ * from that resting origin, not the map's. */
+static void simItemOrigin( const simEnt *e, vec3_t out ) {
+	static const vec3_t mins = { -15, -15, -15 }, maxs = { 15, 15, 15 };
+	vec3_t dest;
+	trace_t tr;
+	simParseOrigin( e->origin, out );
+	if ( e->spawnflags & 1 ) return;
+	VectorSet( dest, out[0], out[1], out[2] - 4096 );
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wcast-qual"
+	/* CM_BoxTrace's mins/maxs are not const, but it only reads them. */
+	CM_BoxTrace( &tr, out, dest, ( float * )mins, ( float * )maxs, 0, MASK_SOLID, qfalse );
+#pragma clang diagnostic pop
+	if ( !tr.startsolid ) VectorCopy( tr.endpos, out );
+}
+
+/* Fill world->start/finish from a trigger_multiple whose target is a
+ * target_startTimer/target_stopTimer, bounds from the submodel CM gives. */
+static void simFindTriggers( simWorld *w, const simEnt *ents, int count ) {
+	int i, j;
+	for ( i = 0; i < count; i++ ) {
+		if ( strcmp( ents[i].classname, "trigger_multiple" ) ) continue;
+		if ( !ents[i].model[0] || ents[i].model[0] != '*' ) continue;
+		for ( j = 0; j < count; j++ ) {
+			clipHandle_t handle;
+			vec3_t mins, maxs;
+			if ( strcmp( ents[j].targetname, ents[i].target ) ) continue;
+			{
+				char kind = !strcmp( ents[j].classname, "target_startTimer" ) ? 'S'
+					: !strcmp( ents[j].classname, "target_stopTimer" ) ? 'F'
+					: !strcmp( ents[j].classname, "target_checkpoint" ) ? 'C' : 0;
+				if ( kind && w->nTimers < 32 ) {
+					handle = CM_InlineModel( atoi( ents[i].model + 1 ) );
+					CM_ModelBounds( handle, w->timers[w->nTimers].mins, w->timers[w->nTimers].maxs );
+					w->timers[w->nTimers].kind = kind;
+					Q_strncpyz( w->timers[w->nTimers].target, ents[i].target, sizeof( w->timers[0].target ) );
+					w->nTimers++;
+				}
+			}
+			if ( !strcmp( ents[j].classname, "target_startTimer" ) ) {
+				handle = CM_InlineModel( atoi( ents[i].model + 1 ) );
+				CM_ModelBounds( handle, mins, maxs );
+				w->hasStart = qtrue;
+				w->startHandle = handle;
+				VectorCopy( mins, w->startMins );
+				VectorCopy( maxs, w->startMaxs );
+			} else if ( !strcmp( ents[j].classname, "target_stopTimer" ) ) {
+				handle = CM_InlineModel( atoi( ents[i].model + 1 ) );
+				CM_ModelBounds( handle, mins, maxs );
+				w->hasFinish = qtrue;
+				w->finishHandle = handle;
+				VectorCopy( mins, w->finishMins );
+				VectorCopy( maxs, w->finishMaxs );
+			}
+		}
+	}
+}
+
+/* The movement-blocking game triggers: trigger_teleport -> target_teleporter
+ * and trigger_push -> target_position. Semantics are id's qagame (inherited
+ * by the pinned DeFRaG QVM), applied per command after Pmove exactly like
+ * the engine's G_TouchTriggers. The per-move engine gate certifies them.
+ *
+ * TeleportPlayer (g_misc.c): origin := dest, +1 in z; velocity :=
+ * AngleVectors(angles) * 400 ("spit the player out"); pm_time 160 with
+ * PMF_TIME_KNOCKBACK; delta_angles := SHORT(angles) - the command's
+ * angles, which is how SetClientViewAngle keeps the plan's later yaw
+ * rows meaningful after the snap.
+ *
+ * trigger_push: velocity := the brush's origin2, computed once at spawn
+ * by AimAtTarget from the trigger's bounds center to the target_position:
+ * time = sqrt(height / (gravity/2)), horizontal speed = dist/time,
+ * vz = time * gravity. The touch fires every command the box overlaps,
+ * and the SET is what the engine does (BG_TouchJumpPad). */
+static void simFindGameTriggers( simWorld *w, const simEnt *ents, int count ) {
+	int i, j;
+	for ( i = 0; i < count; i++ ) {
+		clipHandle_t handle;
+		vec3_t mins, maxs, center;
+		vec3_t boxMins[SIM_TRIGGER_BOXES], boxMaxs[SIM_TRIGGER_BOXES];
+		int boxes, k;
+		if ( ents[i].model[0] != '*' ) continue;
+		handle = CM_InlineModel( atoi( ents[i].model + 1 ) );
+		/* The BSP model header can be several units off the brushes the
+		 * engine actually touches (df_cpma3x-4's pit pad header ends at
+		 * z -751, its brush at -736). Keep each trigger brush box. */
+		boxes = simModelTriggerBoxes( handle, boxMins, boxMaxs, SIM_TRIGGER_BOXES );
+		ClearBounds( mins, maxs );
+		for ( k = 0; k < boxes; k++ ) {
+			AddPointToBounds( boxMins[k], mins, maxs );
+			AddPointToBounds( boxMaxs[k], mins, maxs );
+		}
+		if ( getenv( "PUFFLING_VERBOSE" ) && !strcmp( ents[i].classname, "func_bobbing" ) ) {
+			vec3_t bmn, bmx;
+			CM_ModelBounds( handle, bmn, bmx );
+			Com_Printf( "bobbing %s: header %.0f..%.0f %.0f..%.0f %.0f..%.0f\n", ents[i].model,
+				(double)(bmn[0]), (double)(bmx[0]), (double)(bmn[1]), (double)(bmx[1]), (double)(bmn[2]), (double)(bmx[2]) );
+		}
+
+		if ( !strcmp( ents[i].classname, "func_bobbing" ) ) {
+			simMover *m;
+			if ( w->nMovers == 8 ) continue;
+			m = &w->movers[w->nMovers++];
+			memset( m, 0, sizeof( *m ) );
+			CM_ModelBounds( handle, m->mins, m->maxs );
+			m->boxCount = boxes;
+			for ( k = 0; k < boxes; k++ ) {
+				VectorCopy( boxMins[k], m->boxMins[k] );
+				VectorCopy( boxMaxs[k], m->boxMaxs[k] );
+			}
+			m->speed = ents[i].speed > 0 ? ents[i].speed : 4.0f;
+			m->height = ents[i].height > 0 ? ents[i].height : 32.0f;
+			m->phase = ents[i].phase;
+			m->axis = ( ents[i].spawnflags & 1 ) ? 1 : ( ents[i].spawnflags & 2 ) ? 2 : 0;
+			if ( getenv( "PUFFLING_VERBOSE" ) )
+				Com_Printf( "mover %s: %.0f..%.0f %.0f..%.0f %.0f..%.0f speed %.1f height %.0f axis %d\n",
+					ents[i].model, (double)(m->mins[0]), (double)(m->maxs[0]), (double)(m->mins[1]), (double)(m->maxs[1]),
+					(double)(m->mins[2]), (double)(m->maxs[2]), (double)(m->speed), (double)(m->height), m->axis );
+		} else if ( !strcmp( ents[i].classname, "trigger_teleport" ) ) {
+			simTeleport *t;
+			if ( w->nTeleports == 16 ) continue;
+			t = &w->teleports[w->nTeleports];
+			memset( t, 0, sizeof( *t ) );
+			t->boxCount = boxes;
+			for ( k = 0; k < boxes; k++ ) {
+				VectorCopy( boxMins[k], t->boxMins[k] );
+				VectorCopy( boxMaxs[k], t->boxMaxs[k] );
+			}
+			VectorCopy( mins, t->mins );
+			VectorCopy( maxs, t->maxs );
+			for ( j = 0; j < count; j++ ) {
+				if ( strcmp( ents[j].targetname, ents[i].target ) ) continue;
+				/* trigger_teleport targets a misc_teleporter_dest (baseq3,
+				 * OpenArena and DeFRaG); target_teleporter is the
+				 * trigger_multiple's use-target variant. kragle-funrun
+				 * uses the standard misc_teleporter_dest, and matching
+				 * only target_teleporter left every destination at the
+				 * origin. */
+				if ( strcmp( ents[j].classname, "misc_teleporter_dest" ) &&
+					strcmp( ents[j].classname, "target_teleporter" ) ) continue;
+				simParseOrigin( ents[j].origin, t->dest );
+				/* F_ANGLEHACK: "angle" is yaw only; absent leaves zero,
+				 * which is why an unkeyed destination spits the runner
+				 * down the +x course direction at 400 ups */
+				t->angles[0] = 0;
+				t->angles[1] = ents[j].angle;
+				t->angles[2] = 0;
+			}
+			w->nTeleports++;
+		} else if ( !strcmp( ents[i].classname, "trigger_push" ) ) {
+			simPush *p;
+			vec3_t to;
+			float height, time, dist;
+			if ( w->nPushes == 8 ) continue;
+			p = &w->pushes[w->nPushes];
+			memset( p, 0, sizeof( *p ) );
+			p->boxCount = boxes;
+			for ( k = 0; k < boxes; k++ ) {
+				VectorCopy( boxMins[k], p->boxMins[k] );
+				VectorCopy( boxMaxs[k], p->boxMaxs[k] );
+			}
+			VectorCopy( mins, p->mins );
+			VectorCopy( maxs, p->maxs );
+			for ( j = 0; j < count; j++ ) {
+				if ( strcmp( ents[j].targetname, ents[i].target ) ) continue;
+				if ( strcmp( ents[j].classname, "target_position" ) ) continue;
+				simParseOrigin( ents[j].origin, to );
+				VectorAdd( mins, maxs, center );
+				VectorScale( center, 0.5f, center );
+				height = to[2] - center[2];
+				if ( height <= 0 ) break;   /* AimAtTarget frees itself */
+				time = sqrtf( height / 400.0f );
+				VectorSubtract( to, center, p->launch );
+				p->launch[2] = 0;
+				dist = VectorNormalize( p->launch );
+				VectorScale( p->launch, dist / time, p->launch );
+				p->launch[2] = time * 800.0f;
+			}
+			w->nPushes++;
+		} else if ( !strcmp( ents[i].classname, "trigger_hurt" ) ) {
+			simHurt *h;
+			if ( w->nHurts == 8 ) continue;
+			h = &w->hurts[w->nHurts];
+			memset( h, 0, sizeof( *h ) );
+			h->boxCount = boxes;
+			for ( k = 0; k < boxes; k++ ) {
+				VectorCopy( boxMins[k], h->boxMins[k] );
+				VectorCopy( boxMaxs[k], h->boxMaxs[k] );
+			}
+			VectorCopy( mins, h->mins );
+			VectorCopy( maxs, h->maxs );
+			h->damage = ents[i].damage > 0 ? ents[i].damage : 100;
+			w->nHurts++;
+
+		}
+	}
+}
+
+void simLoadWorld( simWorld *w, const char *bspPath ) {
+	const char *es;
+	char *copy, *cursor;
+	simEnt *ents;
+	int count = 0, cap = 64;
+
+	memset( w, 0, sizeof( *w ) );
+	Q_strncpyz( w->name, bspPath, sizeof( w->name ) );
+	s_world = w;
+
+	/* classification knobs, read before any search thread forks */
+	{
+		const char *cm = getenv( "PUFFLING_CRASH" );
+		simCrashMode = SIM_CRASH_NORMAL;
+		if ( cm && ( !strcmp( cm, "off" ) || !strcmp( cm, "0" ) ) ) simCrashMode = SIM_CRASH_OFF;
+		else if ( cm && !strcmp( cm, "speed" ) ) simCrashMode = SIM_CRASH_SPEED;
+		{
+			const char *ss = getenv( "PUFFLING_SLAM_SPEED" );
+			simSlamSpeed = 150.0f;
+			if ( ss ) {
+				float v = ( float )atof( ss );
+				if ( v > 0.0f ) simSlamSpeed = v;
+			}
+		}
+	}
+
+	CM_LoadMap( bspPath, qfalse, &w->checksum );
+
+	es = CM_EntityString();
+	copy = strdup( es );
+	if ( !copy ) Com_Error( ERR_FATAL, "out of memory" );
+	ents = malloc( (unsigned long)(cap) * sizeof( *ents ) );
+	if ( getenv( "PUFFLING_VERBOSE" ) )
+		Com_Printf( "entity string (%d chars): %.160s\n", ( int )strlen( es ), es );
+
+	cursor = copy;
+	while ( ( cursor = strchr( cursor, '{' ) ) != NULL ) {
+		char *end = strchr( cursor, '}' );
+		if ( !end ) break;
+		*end = '\0';
+		if ( count == cap ) {
+			cap *= 2;
+			ents = realloc( ents, (unsigned long)(cap) * sizeof( *ents ) );
+		}
+		simParseBlock( cursor, &ents[count++] );
+		cursor = end + 1;
+	}
+
+	/* defrag course maps often carry only a placeholder
+	 * info_player_start at the origin while the real pad is an
+	 * info_player_deathmatch, the entity FFA spawn logic uses. With
+	 * several deathmatch pads, the one nearest the start trigger is
+	 * the course's own; the engine gate confirms the choice later. */
+	simFindTriggers( w, ents, count );
+	simFindGameTriggers( w, ents, count );
+	/* item pickups: the rocket launcher, envirosuit and haste origins,
+	 * dropped to the floor the way the game spawns them */
+	{
+		int i;
+		for ( i = 0; i < count; i++ ) {
+			if ( !strcmp( ents[i].classname, "weapon_rocketlauncher" ) ) {
+				simItemOrigin( &ents[i], w->rlOrigin );
+				w->hasRLSpawn = qtrue;
+			} else if ( !strcmp( ents[i].classname, "item_enviro" ) ) {
+				simItemOrigin( &ents[i], w->enviroOrigin );
+				w->hasEnviroSpawn = qtrue;
+			} else if ( !strcmp( ents[i].classname, "item_haste" ) && w->nHaste < 8 ) {
+				simItemOrigin( &ents[i], w->hasteOrigins[w->nHaste] );
+				w->nHaste++;
+			}
+		}
+		if ( getenv( "PUFFLING_VERBOSE" ) ) {
+			if ( w->hasRLSpawn )
+				Com_Printf( "item: rocket launcher at %.0f %.0f %.0f\n", (double)(w->rlOrigin[0]), (double)(w->rlOrigin[1]), (double)(w->rlOrigin[2]) );
+			if ( w->hasEnviroSpawn )
+				Com_Printf( "item: envirosuit at %.0f %.0f %.0f\n", (double)(w->enviroOrigin[0]), (double)(w->enviroOrigin[1]), (double)(w->enviroOrigin[2]) );
+			for ( i = 0; i < w->nHaste; i++ )
+				Com_Printf( "item: haste at %.2f %.2f %.2f\n", (double)(w->hasteOrigins[i][0]), (double)(w->hasteOrigins[i][1]), (double)(w->hasteOrigins[i][2]) );
+		}
+	}
+	if ( getenv( "PUFFLING_VERBOSE" ) ) {
+		int ti;
+		for ( ti = 0; ti < w->nTeleports; ti++ )
+			Com_Printf( "teleport %d: %.0f..%.0f %.0f..%.0f %.0f..%.0f -> %.0f %.0f %.0f yaw %.0f\n", ti,
+				(double)(w->teleports[ti].mins[0]), (double)(w->teleports[ti].maxs[0]),
+				(double)(w->teleports[ti].mins[1]), (double)(w->teleports[ti].maxs[1]),
+				(double)(w->teleports[ti].mins[2]), (double)(w->teleports[ti].maxs[2]),
+				(double)(w->teleports[ti].dest[0]), (double)(w->teleports[ti].dest[1]), (double)(w->teleports[ti].dest[2]),
+				(double)(w->teleports[ti].angles[1]) );
+		for ( ti = 0; ti < w->nPushes; ti++ )
+			Com_Printf( "push %d: %.0f..%.0f %.0f..%.0f launch %.1f %.1f %.1f\n", ti,
+				(double)(w->pushes[ti].mins[0]), (double)(w->pushes[ti].maxs[0]),
+				(double)(w->pushes[ti].mins[1]), (double)(w->pushes[ti].maxs[1]),
+				(double)(w->pushes[ti].launch[0]), (double)(w->pushes[ti].launch[1]), (double)(w->pushes[ti].launch[2]) );
+		for ( ti = 0; ti < w->nHurts; ti++ )
+			Com_Printf( "hurt %d: %.0f..%.0f %.0f..%.0f %.0f..%.0f dmg %d\n", ti,
+				(double)(w->hurts[ti].mins[0]), (double)(w->hurts[ti].maxs[0]),
+				(double)(w->hurts[ti].mins[1]), (double)(w->hurts[ti].maxs[1]),
+				(double)(w->hurts[ti].mins[2]), (double)(w->hurts[ti].maxs[2]), w->hurts[ti].damage );
+	}
+	{
+		qboolean hasRealStart = qfalse;
+		vec3_t dmOrigin = { 0, 0, 0 };
+		float dmYaw = 0, dmBest = 1e30f;
+		qboolean hasDm = qfalse;
+		for ( int i = 0; i < count; i++ ) {
+			if ( !strcmp( ents[i].classname, "info_player_start" ) ) {
+				vec3_t o;
+				simParseOrigin( ents[i].origin, o );
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wfloat-equal"
+				/* All-zero origin is the map's placeholder, not a spawn. */
+				if ( o[0] == 0 && o[1] == 0 && o[2] == 0 ) continue;
+#pragma clang diagnostic pop
+				simParseOrigin( ents[i].origin, w->spawnOrigin );
+				w->spawnYaw = ents[i].angle;
+				hasRealStart = qtrue;
+			}
+		}
+		if ( !hasRealStart ) {
+			for ( int i = 0; i < count; i++ ) {
+				vec3_t o;
+				float d;
+				if ( strcmp( ents[i].classname, "info_player_deathmatch" ) ) continue;
+				simParseOrigin( ents[i].origin, o );
+				d = 0;
+				if ( w->hasStart ) {
+					d = ( o[0] - ( w->startMins[0] + w->startMaxs[0] ) * 0.5f ) * ( o[0] - ( w->startMins[0] + w->startMaxs[0] ) * 0.5f )
+						+ ( o[1] - ( w->startMins[1] + w->startMaxs[1] ) * 0.5f ) * ( o[1] - ( w->startMins[1] + w->startMaxs[1] ) * 0.5f );
+				}
+				if ( !hasDm || d < dmBest ) {
+					hasDm = qtrue;
+					dmBest = d;
+					VectorCopy( o, dmOrigin );
+					dmYaw = ents[i].angle;
+				}
+			}
+			if ( hasDm ) {
+				VectorCopy( dmOrigin, w->spawnOrigin );
+				w->spawnYaw = dmYaw;
+			}
+		}
+	}
+	if ( getenv( "PUFFLING_VERBOSE" ) )
+		for ( int i = 0; i < count; i++ )
+			Com_Printf( "ent %d: %s target '%s' targetname '%s' model '%s' origin '%s'\n",
+				i, ents[i].classname, ents[i].target, ents[i].targetname, ents[i].model, ents[i].origin );
+	free( ents );
+	free( copy );
+
+	Com_Printf( "world %s checksum %d physics cpm spawn %.1f %.1f %.1f yaw %.1f\n",
+		w->name, w->checksum,
+		(double)(w->spawnOrigin[0]), (double)(w->spawnOrigin[1]), (double)(w->spawnOrigin[2]), (double)(w->spawnYaw) );
+	if ( w->hasStart )
+		Com_Printf( "start trigger %.1f..%.1f %.1f..%.1f %.1f..%.1f\n",
+			(double)(w->startMins[0]), (double)(w->startMaxs[0]), (double)(w->startMins[1]), (double)(w->startMaxs[1]), (double)(w->startMins[2]), (double)(w->startMaxs[2]) );
+	if ( w->hasFinish )
+		Com_Printf( "finish trigger %.1f..%.1f %.1f..%.1f %.1f..%.1f\n",
+			(double)(w->finishMins[0]), (double)(w->finishMaxs[0]), (double)(w->finishMins[1]), (double)(w->finishMaxs[1]), (double)(w->finishMins[2]), (double)(w->finishMaxs[2]) );
+	if ( !w->hasStart || !w->hasFinish )
+		Com_Printf( "warning: start or finish trigger missing; runs cannot be timed\n" );
+}
+
+/* ---- player ---- */
+
+static void simZeroCmd( simCmd *cmd ) {
+	memset( cmd, 0, sizeof( *cmd ) );
+	cmd->yaw = s_world ? s_world->spawnYaw : 90.0f;
+}
+
+void simInitPlayer( const simWorld *w, simPlayer *p ) {
+	simInitPlayerAt( w, p, w->spawnOrigin, w->spawnYaw );
+}
+
+void simPlacePlayer( const simWorld *w, simPlayer *p, const vec3_t origin, float yaw ) {
+	memset( p, 0, sizeof( *p ) );
+	p->ps.pm_type = PM_NORMAL;
+	VectorCopy( origin, p->ps.origin );
+	VectorSet( p->ps.velocity, 0, 0, 0 );
+	p->ps.speed = 320;
+	p->ps.gravity = simGravity;
+	p->ps.stats[STAT_HEALTH] = 100;
+	p->ps.commandTime = 0;
+	p->ps.viewangles[PITCH] = 0;
+	p->ps.viewangles[YAW] = yaw;
+	p->ps.viewangles[ROLL] = 0;
+	VectorSet( p->ps.delta_angles, 0, 0, 0 );
+	p->steps = 0;
+	p->trigSteps = -1;
+	p->lastTeleport = -1;
+	( void ) w;
+}
+
+void simInitPlayerAt( const simWorld *w, simPlayer *p, const vec3_t origin, float yaw ) {
+	simCmd cmd;
+	int i;
+	simPlacePlayer( w, p, origin, yaw );
+
+	/* the engine sits still for the first script second before inputs:
+	 * land the fall the same way so the first input starts from rest.
+	 * The count is a second of engine time, so it follows the tick, and a
+	 * replay that starts from a recorded state turns it off */
+	simZeroCmd( &cmd );
+	cmd.yaw = yaw;
+	if ( !getenv( "PUFFLING_NO_SETTLE" ) )
+		for ( i = 0; i < 1600 / simStepMs; i++ )
+			simStep( w, p, &cmd );
+}
+
+static qboolean simBoxOverlap( const vec3_t origin, const vec3_t mins, const vec3_t maxs,
+	const vec3_t tmins, const vec3_t tmaxs ) {
+	int i;
+	for ( i = 0; i < 3; i++ ) {
+		if ( origin[i] + mins[i] > tmaxs[i] ) return qfalse;
+		if ( origin[i] + maxs[i] < tmins[i] ) return qfalse;
+	}
+	return qtrue;
+}
+
+int simTouchesItem( const vec3_t player, const vec3_t item ) {
+	/* bg_misc.c, "we are ignoring ducked differences here" */
+	return player[0] - item[0] <= 44 && player[0] - item[0] >= -50
+		&& player[1] - item[1] <= 36 && player[1] - item[1] >= -36
+		&& player[2] - item[2] <= 36 && player[2] - item[2] >= -36;
+}
+
+void simStep( const simWorld *w, simPlayer *p, const simCmd *cmd ) {
+	pmove_t pm;
+	int i;
+	static vec3_t playerMins = { -15, -15, -24 };
+	static vec3_t playerMaxs = { 15, 15, 32 };
+	vec3_t preOrigin, preVelocity;
+	float preSpeed;
+
+	memset( &pm, 0, sizeof( pm ) );
+	pm.ps = &p->ps;
+	pm.cmd.serverTime = p->ps.commandTime + simStepMs;
+	pm.cmd.angles[PITCH] = ANGLE2SHORT( cmd->pitch );
+	pm.cmd.angles[YAW] = ANGLE2SHORT( cmd->yaw );
+	pm.cmd.angles[ROLL] = 0;
+	pm.cmd.forwardmove = ( signed char )cmd->forward;
+	pm.cmd.rightmove = ( signed char )cmd->right;
+	pm.cmd.upmove = ( signed char )cmd->up;
+	/* the engine's PM_Weapon runs on these two: the attack button and
+	 * the selected weapon (0 keeps the current one) */
+	pm.cmd.buttons = cmd->attack ? BUTTON_ATTACK : 0;
+	pm.cmd.weapon = ( cmd->weapon > 0 && cmd->weapon < WP_NUM_WEAPONS )
+		? ( byte )cmd->weapon : (unsigned char)(p->ps.weapon);
+	pm.trace = simTrace;
+	pm.pointcontents = simPointContents;
+	pm.tracemask = MASK_PLAYERSOLID;
+	pm.pmove_fixed = 1;
+	pm.pmove_msec = simStepMs;
+	pm.noFootsteps = qtrue;
+	/* g_active.c ClientThink_real sets the speed before every Pmove:
+	 * g_speed, times 1.3 under haste. The pickup happens in
+	 * G_TouchTriggers after the move, so it applies from the next
+	 * command. Map haste carries a "count" of 200 s, longer than any
+	 * run, so expiry is not modeled. */
+	p->ps.speed = p->hasHaste ? 416 : 320;
+
+	/* the contact record: the run's pre-state, then every trace the
+	 * move makes, classified before the game-side triggers touch the
+	 * velocity (a teleporter or push pad sets it outright and would
+	 * otherwise mask the contact that ended the move) */
+	VectorCopy( p->ps.origin, preOrigin );
+	VectorCopy( p->ps.velocity, preVelocity );
+	preSpeed = simXY( &p->ps );
+	int preEventSeq = p->ps.eventSequence;
+	p->lastTeleport = -1;
+	simCandCount = 0;
+	simTracePs = &p->ps;
+
+	Pmove( &pm );
+	p->waterlevel = pm.waterlevel;
+	p->watertype = pm.watertype;
+	/* DeFRaG carries the water state in this pm_flags bit; the demo dump
+	 * shows 0x8000 on every water snapshot. */
+	if ( pm.waterlevel > 0 ) p->ps.pm_flags |= SIM_PMF_WATER;
+	else p->ps.pm_flags &= ~SIM_PMF_WATER;
+	simTracePs = NULL;
+	p->steps++;
+	simClassifyStep( p, preOrigin, preVelocity, preSpeed );
+
+	/* item pickups, after the move like G_TouchTriggers. Items use
+	 * BG_PlayerTouchesItem, not a box overlap: the player origin within
+	 * x -50..+44 and y, z -36..+36 of the item's resting origin. The
+	 * rocket launcher is the marathon's post-teleporter weapon; the
+	 * envirosuit stops the splash damage but not the knockback. */
+	if ( w->hasRLSpawn && !p->hasRL && simTouchesItem( p->ps.origin, w->rlOrigin ) ) {
+		p->hasRL = qtrue;
+		/* the game gives the weapon and its ammo; PM_Weapon's change
+		 * check needs the STAT_WEAPONS bit before it will switch */
+		p->ps.stats[STAT_WEAPONS] |= ( 1 << WP_ROCKET_LAUNCHER );
+		p->ps.ammo[WP_ROCKET_LAUNCHER] = 1;   /* the map's count */
+	}
+	if ( w->hasEnviroSpawn && !p->hasEnviro && simTouchesItem( p->ps.origin, w->enviroOrigin ) )
+		p->hasEnviro = qtrue;
+	for ( i = 0; i < w->nHaste && !p->hasHaste; i++ )
+		if ( simTouchesItem( p->ps.origin, w->hasteOrigins[i] ) )
+			p->hasHaste = qtrue;
+	for ( i = 0; i < w->nHaste; i++ )
+		if ( simTouchesItem( p->ps.origin, w->hasteOrigins[i] ) )
+			p->hasteMask |= 1 << i;
+
+	/* fire: PM_Weapon emits EV_FIRE_WEAPON on the tick the selected
+	 * weapon is ready, including the drop/raise delay of a weapon
+	 * change. The rocket leaves the eye in the view direction, speed
+	 * 900, no gravity (fire_rocket: TR_LINEAR). */
+	{
+		qboolean fired = qfalse;
+		for ( i = preEventSeq; i < p->ps.eventSequence; i++ )
+			if ( p->ps.events[i & ( MAX_PS_EVENTS - 1 )] == EV_FIRE_WEAPON ) fired = qtrue;
+	if ( fired && p->hasRL && p->ps.weapon == WP_ROCKET_LAUNCHER && !p->rocketInFlight ) {
+		vec3_t forward;
+		AngleVectors( p->ps.viewangles, forward, NULL, NULL );
+		VectorCopy( p->ps.origin, p->rocketPos );
+		p->rocketPos[2] += 26.0f;   /* eye height */
+		VectorScale( forward, 1000.0f, p->rocketVel );   /* the DeFRaG QVM's rocket speed */
+		p->rocketInFlight = qtrue;
+		if ( getenv( "PUFFLING_TRACE_ROCKET" ) )
+			printf( "rocket: fire step %d weapon %d origin %.2f %.2f %.2f vel %.1f %.1f %.1f viewheight %d\n",
+				p->steps, p->ps.weapon, (double)(p->rocketPos[0]), (double)(p->rocketPos[1]), (double)(p->rocketPos[2]),
+				(double)(p->rocketVel[0]), (double)(p->rocketVel[1]), (double)(p->rocketVel[2]), p->ps.viewheight );
+	}
+	}
+
+	/* the projectile's flight and explosion. The knockback is id's
+	 * G_RadiusDamage through G_Damage: the splash falls off linearly
+	 * from the runner's bounding box edge (100 damage, 120 radius),
+	 * the push direction is explosion-to-runner raised 24 units, and
+	 * the impulse is g_knockback * points / mass = 1000 * kb / 200.
+	 * Self-damage is halved AFTER the knockback is applied, so rocket
+	 * jumping works with the full impulse (g_combat.c: "calculated
+	 * after knockback, so rocket jumping works"). */
+	if ( p->rocketInFlight ) {
+		vec3_t old, new;
+		trace_t tr;
+		VectorCopy( p->rocketPos, old );
+		VectorMA( p->rocketPos, 0.008f, p->rocketVel, new );
+		simTraceBox( &tr, old, new, vec3_origin, vec3_origin, MASK_PLAYERSOLID );
+		if ( tr.fraction < 1.0f ) {
+			vec3_t dir, kvel, v;
+			float dist, points, knockback, preVz = 0.0f;
+			int ax;
+			VectorCopy( tr.endpos, old );
+			/* the distance from the explosion to the runner's
+			 * bounding box edge, not center (G_RadiusDamage) */
+			for ( ax = 0; ax < 3; ax++ ) {
+				float bmin = p->ps.origin[ax] + playerMins[ax];
+				float bmax = p->ps.origin[ax] + playerMaxs[ax];
+				if ( old[ax] < bmin ) v[ax] = bmin - old[ax];
+				else if ( old[ax] > bmax ) v[ax] = old[ax] - bmax;
+				else v[ax] = 0;
+			}
+			dist = VectorLength( v );
+			points = 100.0f * ( 1.0f - dist / 120.0f );
+			if ( points > 0 ) {
+				knockback = points;
+				if ( knockback > 200.0f ) knockback = 200.0f;
+				VectorSubtract( p->ps.origin, old, dir );
+				dir[2] += 24.0f;
+				VectorNormalize( dir );
+				VectorScale( dir, 1000.0f * knockback / 200.0f, kvel );
+				preVz = p->ps.velocity[2];
+				VectorAdd( p->ps.velocity, kvel, p->ps.velocity );
+				/* brief loss of air control, the way damage does */
+				if ( !p->ps.pm_time ) {
+					int t = ( int )( knockback * 2.0f );
+					if ( t < 50 ) t = 50;
+					if ( t > 200 ) t = 200;
+					p->ps.pm_time = t;
+					p->ps.pm_flags |= PMF_TIME_KNOCKBACK;
+				}
+			}
+			if ( getenv( "PUFFLING_TRACE_ROCKET" ) )
+				printf( "rocket: explode step %d at %.2f %.2f %.2f player %.2f %.2f %.2f vz before %.1f after %.1f\n",
+					p->steps, (double)(old[0]), (double)(old[1]), (double)(old[2]),
+					(double)(p->ps.origin[0]), (double)(p->ps.origin[1]), (double)(p->ps.origin[2]),
+					(double)(preVz), (double)(p->ps.velocity[2]) );
+			p->rocketInFlight = qfalse;
+			p->trigSteps = p->steps;   /* not a wall slam either */
+		} else {
+			VectorCopy( new, p->rocketPos );
+		}
+	}
+
+	/* game-side triggers, applied the way the engine's G_TouchTriggers
+	 * does: right after the move, a zero-length box overlap. Teleporters
+	 * move the runner outright; push pads SET the velocity. Both fire
+	 * every overlapping command, which is what the touch loop does. */
+	{
+		int ti;
+		vec3_t forward;
+		for ( ti = 0; ti < w->nTeleports; ti++ ) {
+			const simTeleport *t = &w->teleports[ti];
+			int b, touched = 0;
+			for ( b = 0; b < t->boxCount; b++ ) {
+				if ( simBoxOverlap( p->ps.origin, playerMins, playerMaxs,
+					t->boxMins[b], t->boxMaxs[b] ) ) {
+					touched = 1;
+					break;
+				}
+			}
+			if ( !touched ) continue;
+			VectorCopy( t->dest, p->ps.origin );
+			p->ps.origin[2] += 1;
+			p->lastTeleport = ti;
+			/* TeleportPlayer: spit the player out at 400 along the
+			 * destination angles, and hold control for 160 ms */
+			AngleVectors( t->angles, forward, NULL, NULL );
+			VectorScale( forward, 400, p->ps.velocity );
+			p->ps.pm_time = 160;
+			p->ps.pm_flags |= PMF_TIME_KNOCKBACK;
+			p->ps.eFlags ^= EF_TELEPORT_BIT;
+			/* SetClientViewAngle: the delta makes the plan's later yaw
+			 * rows land as commanded, viewed from the snapped angles */
+			for ( i = 0; i < 3; i++ )
+				p->ps.delta_angles[i] = ANGLE2SHORT( t->angles[i] ) - pm.cmd.angles[i];
+			VectorCopy( t->angles, p->ps.viewangles );
+			p->trigSteps = p->steps;
+		}
+		for ( ti = 0; ti < w->nPushes; ti++ ) {
+			const simPush *s = &w->pushes[ti];
+			int b, touched = 0;
+			for ( b = 0; b < s->boxCount; b++ ) {
+				if ( simBoxOverlap( p->ps.origin, playerMins, playerMaxs,
+					s->boxMins[b], s->boxMaxs[b] ) ) {
+					touched = 1;
+					break;
+				}
+			}
+			if ( !touched ) continue;
+			VectorCopy( s->launch, p->ps.velocity );
+			p->trigSteps = p->steps;
+		}
+		/* trigger_hurt: kragle-funrun's pit is a 9999-damage volume over
+		 * the whole map below z -896. The optimizer must see a route
+		 * through it end, not cross it. */
+		for ( ti = 0; ti < w->nHurts && !p->dead; ti++ ) {
+			const simHurt *h = &w->hurts[ti];
+			int b, touched = 0;
+			for ( b = 0; b < h->boxCount; b++ ) {
+				if ( simBoxOverlap( p->ps.origin, playerMins, playerMaxs,
+					h->boxMins[b], h->boxMaxs[b] ) ) {
+					touched = 1;
+					break;
+				}
+			}
+			if ( !touched ) continue;
+			p->ps.stats[STAT_HEALTH] -= h->damage;
+			if ( p->ps.stats[STAT_HEALTH] <= 0 ) p->dead = qtrue;
+			p->trigSteps = p->steps;
+		}
+	}
+
+	/* death: lava or slime. DeFRaG kills on touch; the optimizer must
+	 * see the run end here, even though no damage math runs in the sim. */
+	{
+		int contents = CM_PointContents( p->ps.origin, 0 );
+		if ( contents & ( CONTENTS_LAVA | CONTENTS_SLIME ) )
+			p->dead = qtrue;
+	}
+
+	/* timer triggers: the engine's touch test is a zero-length trace of the
+	 * player box against the trigger brush, equivalent to bounds overlap */
+	if ( w->hasStart && !p->started &&
+		simBoxOverlap( p->ps.origin, playerMins, playerMaxs, w->startMins, w->startMaxs ) ) {
+		p->started = qtrue;
+		p->startStep = p->steps;
+	}
+	if ( w->hasFinish && p->started && !p->finished && !p->dead &&
+		simBoxOverlap( p->ps.origin, playerMins, playerMaxs, w->finishMins, w->finishMaxs ) ) {
+		p->finished = qtrue;
+		p->finishStep = p->steps;
+	}
+}
+
+int simRunTimeMs( const simPlayer *p ) {
+	if ( !p->started || !p->finished ) return -1;
+	return ( p->finishStep - p->startStep ) * simStepMs;
+}

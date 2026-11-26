@@ -1,0 +1,262 @@
+# kragle-funrun, CPM 8 ms: the search so far
+
+Map `build/data/kragle-funrun.bsp` (from `kraglecpm.pk3`), CPM, `df_promode 1`,
+8 ms, gravity 800, rules key `df19125-cpm-8ms-v1`. No demo was read.
+
+## puffling info
+
+    spawn -9696 -8960 2472, rest -9696.00 -8960.00 2472.12, grounded
+    start trigger -9217..-9087 -9281..-8639 2047..2689
+    finish trigger -21121..-20863 -7873..-7423 2751..2945
+
+The spawn platform's floor is z 2448 and ends at x -9280 (brushes 303,
+304, 305, 354). The start trigger begins at x -9216: the line is 64 units
+past the platform over a pit. The next walkway (brush 353) starts at
+x -8800. The gap is 480 units; `puffling launch` needs 590 ups at the edge.
+
+The launcher is at (6880/7008/7136, -1696, 3696) over a floor at 3672.
+The map's 9999-damage `trigger_hurt` covers x -32025..15361,
+y -17985..7937, z -1281..-895.
+
+## The auto ruler
+
+    ./build/engine-cm/puffling ruler build/data/kragle-funrun.bsp \
+      --out build/plans/auto-kragle-funrun.txt
+    ruler: 2959 cells traced, finish offset 11274
+
+The fixed z 600 probe start is gone (the probe starts at the map's own
+ceiling), so the spawn cell is found now. The map's route is not a floor
+corridor: the A* stops 11,274 units from the finish, and no auto ruler is
+written. `build/data/nav-kragle-funrun.txt` is the line used.
+
+## puffling nav
+
+With the hurt volume modeled, the pit floors are gone:
+
+    5987x3304 columns, 814800 floors (20426286 outside playable air)
+    12 teleports parsed (t3, t6, t7, t9; none from a floor)
+    leg 0 (to the start): 8184 goal floors (8184 flown)
+    leg 1 (to the finish): 1563 goal floors, 814470 of 814800 reach it
+    route 4100 floors, 74907 units, 216 ruler points
+
+The start leg is reached in flight. The teleport pads float over the pit,
+so no floor touches them and they add no edges.
+
+## puffling lattice
+
+    ./build/engine-cm/puffling lattice build/data/kragle-funrun.bsp \
+      --ruler build/data/nav-kragle-funrun.txt --time 300 \
+      --bucket 0.5 --headings 31 --heading-range 150 --tick-cap 300 \
+      --walk-hop 24 --jump-modes --out /tmp/kragle-300.tas
+
+    prestart: grounded handover at tick 90, speed 632.0, at -9368 -8972
+    lattice: start line over a pit, grounded handover at -9217 -8960
+    lattice: heuristic ruler arc, 75692 units
+    lattice: no solution in 300.75 s, 16491 states, 5376 expanded
+    lattice: frontier arc 4132 of 75692 at -5562 -9136 2753, speed 539,
+             haste 1, 1172 moves in
+
+The run was made before the nav cache and used `--no-nav`; the command
+above now takes its field from `.cache/nav` (build it once with `puffling
+nav <bsp> --build`).
+
+The first failing state: arc 4132, x -5562, y -9136, z 2753, 539 ups,
+1172 moves in. The ruler's segment from arc 3842 (-5871 -8781 2598) is a
+launch flight whose nav edge needs **2700 ups**; the hop arrives with 539
+and cannot follow the air samples. The 300 s search ran the full budget
+with 16,491 states, so this is not a time limit.
+
+The walk hop is what gets past the platform lips: without it the default
+controls stall at arc 1975, and the first stall (arc 2292) is the south
+lip of platform 317. The 60 s run reaches arc 4081; the 300 s run 4132.
+
+## Tool changes made for this map
+
+- Recast compact cell index and count are 32-bit (`Recast.h`): the map
+  builds 40.6M spans, past the 24-bit `rcCompactCell.index`.
+- `nav` fly-tests start/finish triggers that no floor touches (`nav.cpp`).
+- `misc_teleporter_dest` is accepted as a teleport destination; the array
+  holds 16 (`sim.c`, `sim.h`).
+- Trigger models use their own leaf brush list, not every overlapping
+  brush (`shim.c`): *11 and *13 had picked up the neighboring wall.
+- The lattice projects the start center with its real z (`lattice.c`).
+- A grounded prestart gate (`--groundedGates`, `searchPrestartGrounded`):
+  a line over a pit hands over on the last floor before it.
+- `--heading-range N` (default 30) widens the heading fan.
+- `HOP_JUMP_WALK` (`--walk-hop N`, off by default): a no-jump,
+  no-air-press hop that runs for a short window.
+- `trigger_hurt` is parsed and applied in `simStep`; the nav graph drops
+  floors under a hurt volume.
+- The auto ruler's probe starts at the map's ceiling, cached per checksum.
+- TAS input rows carry an optional attack and weapon column in both
+  clients (`ioq3`, `odfe`); the sim fires the launcher from the pmove's
+  `EV_FIRE_WEAPON`, so the weapon switch delay is the engine's.
+
+## Rocket jumps
+
+`build/data/cpm/rl-jump.tas` raises the launcher, waits out the 450 ms
+drop/raise, jumps and fires down at the apex. Sim: vz 144 -> 489,
+z 3708 -> 3745. The engine's per-command trace: vz 207 -> 600, the
+runner rises to z 3750. The engine fires; the gate's compare still
+diverges on the `--place` spawn settle and on the rocket's flight timing,
+which runs on server frames in the engine and on 8 ms steps in the sim.
+
+The map's launcher is at (7008, -1696, 3696), on a different section from
+the arc-4132 launch, so the rocket jump is not the blocker there.
+
+## What is still missing
+
+- The hop cannot follow a nav launch edge whose minimum speed is far
+  above the state's speed. The ruler's 2700-ups flight at arc 3842 is
+  the current wall. Either the search needs the launch's speed as a
+  state, or the nav must not draw an edge the route cannot reach.
+- Floating trigger pads are not nodes: the t3/t6/t7/t9 pads add no
+  teleport edges.
+- The rocket's flight timing must match the engine's server frame before
+  the gate can pass a rocket-jump plan.
+- The auto ruler still cannot finish this map; its A* stops 11,274 units
+  short because the route is not floor-connected.
+
+## The start-side A/B: hurt, pits and movers
+
+Run with `--pads --max-launch-speed 1600`:
+
+    22534 pad approaches flown, 18464 pad edges
+    nav: leg 0 (to the start): 8184 goal floors (8184 flown), 17438 of 814800 floors reach it
+    nav: leg 1 (to the finish): 1563 goal floors (0 flown), 588235 of 814800 floors reach it
+
+`--no-hurt` (a diagnostic flag) keeps the floors under the map's 9999-damage
+`trigger_hurt`, whose box is x -32025..15361, y -17985..7937, z -1281..-895.
+It changes nothing above z -895. The start-side components are the same size
+and bounds with and without it:
+
+| seed | floors | bounds | exits | cost to finish |
+|---|---|---|---|---|
+| -9696 -8960 (spawn) | 3632 | x -9773..-9293 y -9197..-8653 z 2441..2471 | 943 jump, 4 launch (1100/1400) | unreachable |
+| -8813 -8957 (first walkway) | 5673 | x -8813..-8077 y -9197..-8717 z 2448 | 847 jump (500..700 across) | unreachable |
+| -7725 -8717 | 2257 | x -7725..-7437 y -9197..-8717 z 2448 | 637 jump | unreachable |
+| -6221 -8781 | 3441 | x -6957..-6221 y -9197..-8725 z 2448 | 1002 jump (143..) | unreachable |
+| -5871 -8781 (ramp lip) | 1665 | x -6125..-5837 y -9133..-8781 z 2463..2588 | 653 jump, 2 launch at 1400 | unreachable |
+
+The only floors no-hurt adds are the 19.1M-cell bottom layer at z -2552,
+entirely under the hurt slab. So the hurt pruning did not hide a drop route.
+
+**The z 952 "pit floor" is a probe artefact.** `puffling probe` traces down
+2048 units and prints the trace end when nothing is hit. From z 3000 the
+end is z 952 with plane 0 0 0 and fraction 1.0 (no surface). The canyon
+under the ramp and the island is empty down to the bottom; there is no
+floor to land on.
+
+**The pads never touch the start side.** All 12 teleport brushes are nets
+at z 2240..2304 over the central and southern pits; none overlaps a
+start-side floor, and every one of the 22,534 pad approaches starts from a
+finish-side floor. The nearest t3 net edge is 3,471 units from the nearest
+start-side floor.
+
+**The movers do not connect anything.** `--movers` parses the three
+`func_bobbing` brushes (model *7, *8, *15; height 32, speed 4/2/2; Z axis):
+
+| mover | bounds | top | graph floors within 64 | boardable |
+|---|---|---|---|---|
+| *7 | x -1023..-769 y -8505..-8255 z 2496..3200 | 3169..3233 | 0 | 0 |
+| *8 | x -4735..-4481 y 839..1089 z 3008..3712 | 3681..3745 | 0 | 0 |
+| *15 | x -4735..-4481 y 839..1059 z 3264..3456 | 3425..3489 | 0 | 0 |
+
+They are brush submodels, so the pmove never collides with them, and their
+tops sit 336 to 624 units above every nearby floor. The game treats a
+bobbing brush as an instant-kill pusher, so they are obstacles, not lifts.
+No ride edge or wait row is needed.
+
+## The exit the map actually has
+
+With `--max-launch-speed 1600` the ramp lip's forward edge is a **1400-ups
+launch to platform 40** (x -4176..-3824, z 2497..2541), 1,648 units across
+the canyon. The default 3300 cap replaces it with a 2700-ups ballistic that
+flies 5,000 units to platform 61; that is why the curated ruler shows a
+2700-ups edge and why the 300 s lattice stops where it does.
+
+The swept platform graph (`puffling platforms`) shows the rest of the chain as
+real pmove flights:
+
+    40 -1000-> 41 -1500-> 42 -320-> 44/45 -1000-> 61 -1500-> 79
+    79 -1500-> 83 -1500-> 90 (t2 checkpoint) -1500-> 96 -320-> 97
+    97 -1500-> 80, then a fall from 80 into t9 net *20 (500 west,
+    2624 south, 1400 down) -> t9 dest 56 (t10) -> finish
+
+Every gap is 880 to 1,896 units of **flat air at 1000 to 1500 ups**. The nav
+graph cannot draw them: its jump edges stop at ~512 units and its launch
+sites are only ramp tops and sloped faces, so platforms 40, 41 and 42 have
+infinite cost-to-go in nav even at the 1600 cap.
+
+The start therefore needs a **speed build to ~1400 ups at the ramp lip**,
+not a map entity. The 3,872-unit start straight (platforms 33-35-36-37) has
+three `item_haste` pickups and is long enough for five or six CPM
+air-strafe jumps; the current windup hands over at 632 at the start line
+and the hop controller is at 539 by the frontier. The missing primitive is
+a speed-building windup plus a hop edge for fast flat jumps. Pads, hurt
+pruning, the z 952 floor and the movers are all ruled out.
+
+## The 1600 cap, 1700-unit jumps and the windup measurement
+
+The nav launch cap now defaults to 1600 in `navDefaults`, so every consumer
+that rebuilds the field (lattice, stitch) uses it, and `--max-launch-speed`
+only lowers it. The local `build/data/nav-kragle-funrun.txt` is a 3300-cap
+artifact: its `# launch at 2700` and `# launch at 3300` lines are the
+phantoms, and no 1600 ruler can be written until the start connects.
+
+The jump ray now sweeps 1700 units instead of 1120, so a long gap with a
+drop is seen. The 40->41 gap is in the graph with `need 1011`; the chain
+still ends at 44/45. A real pmove sweep shows why: the link to 61 is not a
+flat jump. From the 45 catwalk no launch from 500 to 1600 ups lands (the
+highest origin is 2606, the target 2728); from the 44 ramp, 1475 ups at
+x -1500 and 1450 ups at x -1450 do land on 61. The platform table's
+`61 -> 44/45` rows are one-way drops, not the reverse.
+
+The full-straight windup (`puffling windup`, two grounded gates, widths 256 to
+1024) gives:
+
+| width | lip speed | max grounded | lip position |
+|---|---|---|---|
+| 256 | 1000 | 1000 | -5947 -9059 |
+| 512 | 556 | 1080 | -5990 -8994 |
+| 1024 | 786 | 1186 | -5966 -8881 |
+
+The three hastes are on the line and the first is taken at 591 ups. The
+best grounded speed anywhere on the straight is 1186, and the plan that
+reaches the lip hands over at 1000. The 1404-ups state the unstopped beam
+prints at tick 900 is airborne past the lip, so it is not a takeoff speed.
+
+The lip's 1400-ups launch to platform 40 needs 1400; 1000 is 400 short, and
+a 900 to 1450-ups launch from the handover point does not land on 40 at
+all. The chain's next link, the 44 ramp to 61, needs 1450. The windup
+cannot exceed 1200 at the lip, so the map's first gap is not legal at
+gravity 800 with the current action model. Search stopped here; no lattice
+run was made.
+
+## The optimized windup and the ramp-face site
+
+The full windup (`puffling windup --full`, 900 rows, rows past the lip) hands
+over at 1000 ups at -5947 -9059. The optimizers score a plan by the fastest
+**grounded** state in the last 400 units before the lip:
+
+| run | evals | best grounded |
+|---|---|---|
+| yaw CEM, cp 8, 64 x 40 | 2561 | 1000 at -5947 -9059 |
+| CMA-ES, cp 16, 64 x 50 | 320 | 1000 (the baked plan then misses the lip) |
+| NLopt BOBYQA, cp 16 | 406 | 1000 |
+| hop CEM (hold, press, yaw), 7 flights, 64 x 60 | 3841 | 1000 |
+
+The plan takes one of the three hastes (mask `100`) and is 900 moves long.
+The 1404-ups state the beam prints is at -2957 -9441, 2,900 units past the
+lip and airborne; the speed at the lip is 1017. The lip launch to platform
+40 needs 1400, so it is 400 short, and the 44 ramp to platform 61 needs
+1450 from the ramp face. The stop condition (below 1300 grounded) holds.
+
+`PUFFLING_NAV_RAMP_FAN=1` turns every sloped node into a launch site with
+the headings 0, +-45 and +-50 degrees, a one-tick ground run and the
+1500/1600 speed band. The 44 ramp's working flight is from (-1453 -8957
+2520) at 1450 to 1475 ups, yaw 50, jump tick 1 with air forward; the plain
+16-unit site lattice skips that row. The default graph is unchanged, so
+the honest 1600 ruler at HEAD still reports:
+
+    nav: the finish is unreachable from the route start (-9469 -8957 2448)

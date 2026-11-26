@@ -1,0 +1,24 @@
+{
+  "rules": "df19125-cpm-8ms-v1",
+  "stepMs": 8,
+  "courses": [
+    {
+      "id": "tatmt-s1",
+      "name": "Stone Halls",
+      "difficulty": "Beginner",
+      "bsp": "../build/data/tatmt-s1.bsp"
+    },
+    {
+      "id": "tatmt-s3",
+      "name": "Lava Pillars",
+      "difficulty": "Beginner+",
+      "bsp": "../build/data/tatmt-s3.bsp"
+    },
+    {
+      "id": "tatmt-s5",
+      "name": "Lava Ledges",
+      "difficulty": "Beginner+",
+      "bsp": "../build/data/tatmt-s5.bsp"
+    }
+  ]
+}

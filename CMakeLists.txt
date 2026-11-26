@@ -1,0 +1,414 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+cmake_minimum_required(VERSION 3.16)
+
+# Compile through ccache when it is installed, so build/release,
+# build/engine-cm and the sanitizer builds share one object cache. Without
+# ccache the build is unchanged.
+find_program(PUFFLING_CCACHE ccache)
+if(PUFFLING_CCACHE)
+	set(CMAKE_C_COMPILER_LAUNCHER "${PUFFLING_CCACHE}")
+	set(CMAKE_CXX_COMPILER_LAUNCHER "${PUFFLING_CCACHE}")
+	message(STATUS "puffling: compiling through ${PUFFLING_CCACHE}")
+endif()
+
+project(puffling C CXX)
+
+# A bare cmake -S puffling -B build used to land on -O0. Default to the same
+# Release build the justfile asks for; an explicit type still wins.
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+	set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+	message(STATUS "puffling: CMAKE_BUILD_TYPE unset, defaulting to Release")
+endif()
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_CXX_STANDARD 17)
+
+include(CheckCCompilerFlag)
+include(CheckCXXCompilerFlag)
+
+# A ThreadSanitizer build is the only way to see the beam's and the
+# optimizers' shared state; the warning set cannot. It is a separate
+# build directory, and it turns LTO off because the two do not combine.
+option(PUFFLING_TSAN "Build with ThreadSanitizer for race checks (slow)" OFF)
+# Pattern initialization exposes reads of uninitialized automatic
+# variables; results must stay identical, so it is a checking build only.
+option(PUFFLING_AUTO_VAR_INIT "Initialize automatic variables to a pattern" OFF)
+
+if(PUFFLING_TSAN)
+	set(CMAKE_REQUIRED_LINK_OPTIONS "-fsanitize=thread")
+	check_c_compiler_flag("-fsanitize=thread" PUFFLING_HAS_TSAN)
+	unset(CMAKE_REQUIRED_LINK_OPTIONS)
+	if(PUFFLING_HAS_TSAN)
+		add_compile_options(-fsanitize=thread -g -O1)
+		add_link_options(-fsanitize=thread)
+		message(STATUS "puffling: ThreadSanitizer enabled")
+	else()
+		message(FATAL_ERROR "puffling: PUFFLING_TSAN requested but -fsanitize=thread is unsupported")
+	endif()
+endif()
+
+if(PUFFLING_AUTO_VAR_INIT)
+	check_c_compiler_flag("-ftrivial-auto-var-init=pattern" PUFFLING_HAS_AUTO_VAR_INIT)
+	if(PUFFLING_HAS_AUTO_VAR_INIT)
+		add_compile_options(-ftrivial-auto-var-init=pattern)
+		message(STATUS "puffling: automatic variables initialized to a pattern")
+	else()
+		message(FATAL_ERROR "puffling: PUFFLING_AUTO_VAR_INIT requested but -ftrivial-auto-var-init=pattern is unsupported")
+	endif()
+endif()
+
+set(ODFE_CODE ${CMAKE_CURRENT_SOURCE_DIR}/third-party/odfe/code)
+
+# The engine the private TAS runs is the vendored oDFe, and its collision
+# plane tests are double precision. src/cm_trace_odfe.c is that trace with
+# the visit stamp made thread-local, because the parallel searches step
+# many pmoves through the same collision model. The arithmetic is oDFe's.
+set(PUFFLING_CM_TRACE ${CMAKE_CURRENT_SOURCE_DIR}/src/cm_trace_odfe.c)
+
+add_executable(puffling
+	src/main.c
+	src/gate.c
+	src/courses.c
+	src/verify.c
+	src/sha256.c
+	src/shim.c
+	src/sim.c
+	src/plan.c
+	src/search.c
+	src/beamlogic.c
+	src/followcost.c
+	src/contactclass.c
+	src/latticekey.c
+	src/par.c
+	src/cpmact.c
+	src/yaw.c
+	src/simstate.c
+	src/follow.c
+	src/stitch.c
+	src/prestart.c
+	src/dp.c
+	src/hop.c
+	src/lattice.c
+	src/tbeam.c
+	src/ruler.c
+	src/view.c
+	src/navgeom.c
+	src/envelope.c
+	src/launch.c
+	src/platforms.c
+	src/platroute.c
+	src/platwalls.c
+	src/platchain.c
+	src/nav.cpp
+	third-party/cjson/cJSON.c
+	third-party/recast/Source/Recast.cpp
+	third-party/recast/Source/RecastAlloc.cpp
+	third-party/recast/Source/RecastArea.cpp
+	third-party/recast/Source/RecastAssert.cpp
+	third-party/recast/Source/RecastFilter.cpp
+	third-party/recast/Source/RecastRasterization.cpp
+	src/refine.c
+	src/refinebeam.c
+	src/refinehops.c
+	src/refineglobal.c
+	src/optwrap.cpp
+	${ODFE_CODE}/qcommon/cm_load.c
+	${ODFE_CODE}/qcommon/cm_test.c
+	${PUFFLING_CM_TRACE}
+	${ODFE_CODE}/qcommon/cm_patch.c
+	${ODFE_CODE}/qcommon/cm_polylib.c
+	${ODFE_CODE}/qcommon/q_math.c
+	${ODFE_CODE}/qcommon/q_shared.c
+	${ODFE_CODE}/qcommon/md4.c
+	src/bg_pmove_cpm.c
+	src/bg_slidemove_cpm.c
+)
+
+
+# Link-time optimization across the simulator's translation units. The
+# movement code, the collision model and the search are one binary and the
+# per-tick path crosses all three, so IPO lets the hot calls inline. It
+# changes code generation, not results; every plan is checked byte for byte.
+include(CheckIPOSupported)
+if(PUFFLING_TSAN)
+	set(PUFFLING_IPO_SUPPORTED FALSE)
+	set(PUFFLING_IPO_MESSAGE "disabled for ThreadSanitizer")
+else()
+	check_ipo_supported(RESULT PUFFLING_IPO_SUPPORTED OUTPUT PUFFLING_IPO_MESSAGE LANGUAGES C CXX)
+endif()
+if(PUFFLING_IPO_SUPPORTED)
+	set_target_properties(puffling PROPERTIES INTERPROCEDURAL_OPTIMIZATION TRUE)
+	message(STATUS "puffling: puffling builds with interprocedural optimization")
+else()
+	message(STATUS "puffling: interprocedural optimization unavailable: ${PUFFLING_IPO_MESSAGE}")
+endif()
+
+# The CPM source is the only pmove now, so it uses the standard bg_pmove.c
+# symbol names. src/bg_local.h carries the game-side constants the pmove
+# needs; oDFe ships the client and its shared game header, not the full
+# QVM game sources.
+target_include_directories(puffling PRIVATE
+	${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+# The engine and third-party headers are vendored. Mark them system so
+# their inline code does not add warnings that belong to their own builds,
+# not ours.
+target_include_directories(puffling SYSTEM PRIVATE
+	${CMAKE_CURRENT_SOURCE_DIR}/third-party/cjson
+	${CMAKE_CURRENT_SOURCE_DIR}/third-party/recast/Include
+	${CMAKE_CURRENT_SOURCE_DIR}/third-party/stb
+	${ODFE_CODE}/qcommon
+	${ODFE_CODE}/game
+)
+
+# The DeFRaG qagame runs as QVM bytecode: one float operation per VM
+# instruction, so no fma contraction. Compile the movement sources with
+# contraction off to match it bit for bit. The collision model files keep
+# the engine build's own flags (default -O3, default contraction) so traces
+# are bitwise identical to the running engine binary on the same machine.
+set_source_files_properties(
+	src/bg_pmove_cpm.c
+	src/bg_slidemove_cpm.c
+	PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-O3")
+
+# Compile the simulator's own translation units for the host CPU. The
+# engine's collision files (cm_*.c) are deliberately left out: their traces
+# are compared bit for bit with the running engine, so they keep the flags
+# the engine build uses on this machine.
+set(PUFFLING_SIM_CPU_FLAGS "")
+include(CheckCCompilerFlag)
+if(APPLE AND CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64")
+	check_c_compiler_flag("-mcpu=native" PUFFLING_HAS_MCPU_NATIVE)
+	if(PUFFLING_HAS_MCPU_NATIVE)
+		set(PUFFLING_SIM_CPU_FLAGS "-mcpu=native")
+	endif()
+else()
+	check_c_compiler_flag("-march=native" PUFFLING_HAS_MARCH_NATIVE)
+	if(PUFFLING_HAS_MARCH_NATIVE)
+		set(PUFFLING_SIM_CPU_FLAGS "-march=native")
+	endif()
+endif()
+if(PUFFLING_SIM_CPU_FLAGS)
+	set_property(SOURCE
+		src/sim.c
+		src/search.c
+		src/beamlogic.c
+		src/lattice.c
+		src/latticekey.c
+		src/contactclass.c
+		src/refine.c
+		src/refinebeam.c
+		src/refinehops.c
+		src/refineglobal.c
+		src/plan.c
+		src/cpmact.c
+		src/simstate.c
+		src/hop.c
+		src/dp.c
+		src/tbeam.c
+		src/bg_pmove_cpm.c
+		src/bg_slidemove_cpm.c
+		APPEND PROPERTY COMPILE_OPTIONS "${PUFFLING_SIM_CPU_FLAGS}")
+	message(STATUS "puffling: simulator sources build for the host CPU (${PUFFLING_SIM_CPU_FLAGS})")
+endif()
+
+find_package(NLopt QUIET)
+if(NLopt_FOUND)
+	target_link_libraries(puffling PRIVATE NLopt::nlopt)
+	target_compile_definitions(puffling PRIVATE PUFFLING_HAVE_NLOPT=1)
+	message(STATUS "puffling: nlopt found")
+endif()
+
+find_package(Eigen3 QUIET)
+find_package(libcmaes QUIET PATHS ${CMAKE_CURRENT_SOURCE_DIR}/third-party/libcmaes/build)
+if(libcmaes_FOUND AND Eigen3_FOUND)
+	target_link_libraries(puffling PRIVATE libcmaes::cmaes)
+	target_include_directories(puffling PRIVATE
+		${EIGEN3_INCLUDE_DIR}
+		/opt/homebrew/include/eigen3
+		${CMAKE_CURRENT_SOURCE_DIR}/third-party/libcmaes/include
+		${CMAKE_CURRENT_SOURCE_DIR}/third-party/libcmaes/build/include)
+	target_compile_definitions(puffling PRIVATE PUFFLING_HAVE_CMAES=1)
+	message(STATUS "puffling: libcmaes found")
+endif()
+
+# The C test suite (Unity). It links only the pure helpers: no data files,
+# no game data, no subprocess.
+enable_testing()
+
+add_executable(puffling_tests
+	test/main.c
+	test/support.c
+	test/test_cpm.c
+	test/test_follow.c
+	test/test_search.c
+	test/test_plan.c
+	third-party/unity/unity.c
+	src/cpmact.c
+	src/plan.c
+	src/beamlogic.c
+	src/followcost.c
+	src/contactclass.c
+	src/latticekey.c
+)
+
+target_include_directories(puffling_tests PRIVATE
+	${CMAKE_CURRENT_SOURCE_DIR}/test
+	${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_include_directories(puffling_tests SYSTEM PRIVATE
+	${CMAKE_CURRENT_SOURCE_DIR}/third-party/cjson
+	${CMAKE_CURRENT_SOURCE_DIR}/third-party/unity
+	${ODFE_CODE}/qcommon
+	${ODFE_CODE}/game
+)
+
+target_compile_definitions(puffling_tests PRIVATE
+	UNITY_INCLUDE_DOUBLE
+	UNITY_SUPPORT_64
+)
+
+# Warnings cover puffling's own files only. The vendored engine, Recast,
+# cJSON, Unity and libcmaes sources keep the warning state they ship with,
+# so their output does not bury ours. Every flag is probed first: a
+# compiler that lacks one reports it as unsupported instead of stopping
+# the build. The C++ files get the same list without the three C-only
+# flags.
+
+set(PUFFLING_C_WARNING_FLAGS
+	-Wall
+	-Wextra
+	-Wconversion
+	-Wsign-conversion
+	-Wdouble-promotion
+	-Wfloat-equal
+	-Wswitch-enum
+	-Wformat=2
+	-Wnull-dereference
+	-Wcast-qual
+	-Wwrite-strings
+	-Wvla
+	-Wstrict-prototypes
+	-Wmissing-prototypes
+	-Wold-style-definition
+	-Wshadow
+	-Wshift-sign-overflow
+	-Wshift-overflow
+	-Wconditional-uninitialized
+	-Wsometimes-uninitialized
+	-Wenum-conversion
+	-Wcovered-switch-default
+	-Wsizeof-pointer-memaccess
+	-Wsizeof-array-argument
+	-Wcast-align
+	-Wfloat-conversion
+	-Wcomma
+	-Wundef
+	-Wimplicit-fallthrough
+	-Wpointer-arith
+	-Wmissing-variable-declarations
+	-Wduplicate-enum
+	-Wunused-macros
+	-Wnewline-eof
+	-Wloop-analysis
+	-Wnull-pointer-arithmetic
+	-Warray-bounds-pointer-arithmetic
+	-Wstring-plus-int
+	-Wformat-overflow
+	-Wformat-truncation
+	-Wcast-function-type
+	-Wmissing-braces
+	-Wlogical-not-parentheses
+	-Wmissing-declarations
+	-Wredundant-decls
+	-Wnested-externs
+	-Wbad-function-cast
+	-Watomic-implicit-seq-cst
+	-Wreserved-identifier)
+
+set(PUFFLING_CXX_WARNING_FLAGS
+	-Wall
+	-Wextra
+	-Wconversion
+	-Wsign-conversion
+	-Wdouble-promotion
+	-Wfloat-equal
+	-Wswitch-enum
+	-Wformat=2
+	-Wnull-dereference
+	-Wcast-qual
+	-Wwrite-strings
+	-Wvla
+	-Wshadow
+	-Wshift-sign-overflow
+	-Wshift-overflow
+	-Wconditional-uninitialized
+	-Wsometimes-uninitialized
+	-Wenum-conversion
+	-Wcovered-switch-default
+	-Wsizeof-pointer-memaccess
+	-Wsizeof-array-argument
+	-Wcast-align
+	-Wfloat-conversion
+	-Wcomma
+	-Wundef
+	-Wimplicit-fallthrough
+	-Wpointer-arith
+	-Wmissing-variable-declarations
+	-Wduplicate-enum
+	-Wunused-macros
+	-Wnewline-eof
+	-Wloop-analysis
+	-Wrange-loop-analysis
+	-Wpessimizing-move
+	-Wredundant-move
+	-Wmove)
+
+function(puffling_probe_warning_flags language flagsVar outVar)
+	set(enabled "")
+	set(missing "")
+	foreach(flag IN LISTS ${flagsVar})
+		string(MAKE_C_IDENTIFIER "PUFFLING_${language}_${flag}" cacheVar)
+		if(language STREQUAL "C")
+			check_c_compiler_flag("${flag}" ${cacheVar})
+		else()
+			check_cxx_compiler_flag("${flag}" ${cacheVar})
+		endif()
+		if(${cacheVar})
+			list(APPEND enabled "${flag}")
+		else()
+			list(APPEND missing "${flag}")
+		endif()
+	endforeach()
+	set(${outVar} "${enabled}" PARENT_SCOPE)
+	set(${outVar}_UNSUPPORTED "${missing}" PARENT_SCOPE)
+endfunction()
+
+puffling_probe_warning_flags(C PUFFLING_C_WARNING_FLAGS PUFFLING_C_WARNINGS)
+puffling_probe_warning_flags(CXX PUFFLING_CXX_WARNING_FLAGS PUFFLING_CXX_WARNINGS)
+
+message(STATUS "puffling: C warnings enabled: ${PUFFLING_C_WARNINGS}")
+if(PUFFLING_C_WARNINGS_UNSUPPORTED)
+	message(STATUS "puffling: C warnings unsupported here: ${PUFFLING_C_WARNINGS_UNSUPPORTED}")
+endif()
+message(STATUS "puffling: C++ warnings enabled: ${PUFFLING_CXX_WARNINGS}")
+if(PUFFLING_CXX_WARNINGS_UNSUPPORTED)
+	message(STATUS "puffling: C++ warnings unsupported here: ${PUFFLING_CXX_WARNINGS_UNSUPPORTED}")
+endif()
+
+file(GLOB PUFFLING_WARNING_C_SOURCES CONFIGURE_DEPENDS
+	${CMAKE_CURRENT_SOURCE_DIR}/src/*.c
+	${CMAKE_CURRENT_SOURCE_DIR}/test/*.c)
+# src/cm_trace_odfe.c is the oDFe collision trace, not simulator code. It
+# keeps the engine's flags for the same reason the vendored cm_*.c files
+# do: its traces are compared bit for bit with the running engine.
+list(REMOVE_ITEM PUFFLING_WARNING_C_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/cm_trace_odfe.c)
+file(GLOB PUFFLING_WARNING_CXX_SOURCES CONFIGURE_DEPENDS
+	${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp)
+set_property(SOURCE ${PUFFLING_WARNING_C_SOURCES}
+	APPEND PROPERTY COMPILE_OPTIONS ${PUFFLING_C_WARNINGS})
+set_property(SOURCE ${PUFFLING_WARNING_CXX_SOURCES}
+	APPEND PROPERTY COMPILE_OPTIONS ${PUFFLING_CXX_WARNINGS})
+
+add_dependencies(puffling_tests puffling)
+add_test(NAME puffling COMMAND puffling_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})

@@ -1,0 +1,121 @@
+# Puffling's commands: the CPM movement simulator, the planner, the native
+# engine gate and the demo capture tool. Run `just` to list them.
+
+default:
+    @just --list
+
+# Vulkan on macOS is Homebrew's MoltenVK plus the loader, and neither is on
+# the default search path. The TAS client and the gate both use it.
+vulkan := 'DYLD_LIBRARY_PATH=/opt/homebrew/lib VK_ICD_FILENAMES=/opt/homebrew/etc/vulkan/icd.d/MoltenVK_icd.json'
+
+# --- engine ---
+
+# Native oDFe client for private TAS authoring, the gate and demo capture.
+# Built from the vendored tree in third-party/odfe.
+tas-client:
+    cmake -S third-party/odfe -B build/odfe -DCMAKE_BUILD_TYPE=Release
+    cmake --build build/odfe -j8
+
+# Build the DeFRaG movement simulator and optimizer.
+tas-sim:
+    cmake -S . -B build/release -DCMAKE_BUILD_TYPE=Release
+    cmake --build build/release -j8
+
+# The gate build. It links the same oDFe collision trace as the simulator;
+# the separate directory keeps the historical gate command and binary.
+tas-gate-build:
+    cmake -S . -B build/engine-cm -DCMAKE_BUILD_TYPE=Release
+    cmake --build build/engine-cm -j8
+
+# The simulator's Unity suite: course metadata, CPM micro-tests, the yaw
+# law and follower, and the tool checks (test/).
+tas-test: tas-sim
+    ./build/release/puffling_tests
+
+# --- data ---
+
+# Extract a BSP from the prepared game data into build/data/ (never tracked).
+# PUFFLING_GAMEDATA selects the data directory, default gamedata/movement.
+tas-map map='tatmt-s1':
+    tools/extract-map.sh {{map}} build/data
+
+# Extract the maps the docs and CPM gates name.
+data:
+    tools/extract-map.sh tatmt-s1 build/data
+    tools/extract-map.sh tatmt-s3 build/data
+    tools/extract-map.sh tatmt-s5 build/data
+    tools/extract-map.sh cpm_1 build/data
+    tools/extract-map.sh df_cpma3x-4 build/data
+    tools/extract-map.sh df_vq3x-5 build/data
+    tools/extract-map.sh kragle-funrun build/data
+
+# The old name for `just data`.
+tas-data: data
+
+# --- plans ---
+
+# Full sim pipeline for a course: automatic ruler, search, refinement,
+# verification rollout. Prints the predicted DeFRaG time at the end.
+# Engine-verify afterwards with `just tas-gate`.
+tas-course map: tas-sim
+    mkdir -p build/plans \
+      && ./build/release/puffling info build/data/{{map}}.bsp \
+      && ./build/release/puffling ruler build/data/{{map}}.bsp --out build/plans/auto-{{map}}.txt \
+      && ./build/release/puffling lattice build/data/{{map}}.bsp --ruler build/plans/auto-{{map}}.txt --time 60 --bucket 0.5 --headings 21 --out build/plans/{{map}}.tas \
+      && ./build/release/puffling refine build/data/{{map}}.bsp build/plans/{{map}}.tas --hops --pop 64 --iters 60 \
+      && ./build/release/puffling rollout build/data/{{map}}.bsp build/plans/{{map}}.tas.refined
+
+# Automatic ruler from the collision model alone (no demo needed).
+tas-ruler map='tatmt-s1': tas-sim
+    mkdir -p build/plans \
+      && ./build/release/puffling ruler build/data/{{map}}.bsp --out build/plans/auto-{{map}}.txt
+
+# Compare a sim plan against an engine run's per-command trace.
+tas-compare plan csv map='tatmt-s1': tas-sim
+    ./build/release/puffling compare build/data/{{map}}.bsp {{plan}} {{csv}}
+
+# Collision contacts of a plan: per-class counts and the slam arcs.
+tas-contacts plan map='tatmt-s1': tas-sim
+    ./build/release/puffling contacts build/data/{{map}}.bsp {{plan}} --ruler build/plans/auto-{{map}}.txt
+
+# Gate a plan: simulator rollout against a real client run, move for move.
+# just tas-gate --course cpm_1 --map build/data/cpm_1.bsp --map-name cpm_1 \
+#   --plan fixtures/cpm/haste-pickup-8ms.tas --gravity 750 --quick
+tas-gate *args: tas-gate-build
+    {{vulkan}} build/engine-cm/puffling gate {{args}}
+
+# --- capture ---
+
+# Render a DeFRaG demo with the native client's in-engine AVI capture
+# (1920x1080 60fps by default). One C program records, burns the overlay
+# and writes the mp4 with VideoToolbox; no screen recorder.
+# just movement-capture /path/to/demo.dm_68
+movement-capture *args: movement-render-bin
+    build/capture/bin/movement-capture {{args}}
+
+# Re-encode a saved capture run without the engine: the demo is
+# deterministic, so overlay changes reuse the AVI parts.
+# just movement-reencode build/capture/run-tD7uok
+movement-reencode run-dir *args: movement-render-bin
+    build/capture/bin/movement-capture --from {{run-dir}} {{args}}
+
+# Build the capture driver and the overlay renderer as one binary. One C
+# program: stb_truetype for the text, VideoToolbox for H.264, AudioToolbox
+# for AAC, its own mp4 muxer.
+movement-render-bin:
+    mkdir -p build/capture/bin
+    cc -O2 -Wall -Wextra -o build/capture/bin/movement-capture \
+      tools/movement-capture.c tools/movement-render.c \
+      -framework CoreFoundation -framework CoreVideo -framework CoreMedia \
+      -framework CoreGraphics -framework ImageIO \
+      -framework VideoToolbox -framework AudioToolbox
+
+# One composited frame of a saved capture as a BMP, with the stats row it
+# came from and per-region brightness probes (overlay checks, no encode).
+# A third argument draws the stage strip along that course ruler.
+# just movement-render-frame build/capture/run-tD7uok 720
+# just movement-render-frame build/capture/run-tD7uok 720 build/plans/auto-tatmt-s1.txt
+movement-render-frame run-dir frame route='': movement-render-bin
+    build/capture/bin/movement-capture {{run-dir}} \
+      --font tools/fonts/movement-capture-font.ttf \
+      {{ if route != '' { '--route ' + route } else { '' } }} --frame {{frame}}

@@ -1,0 +1,7 @@
+# Walk from the cpm_1 spawn past the haste at (160, 416), at 8 ms. The
+# line passes 40 units west of the item: inside BG_PlayerTouchesItem's
+# x -50..+44, and outside the old symmetric 30 unit box, which never
+# picked it up. Haste raises the ground speed cap from 320 to 416. The
+# 32 ms plan's row is four times longer here, so the walk covers the same
+# distance at 125 fps.
+input 240 127 0 0 -81.12 0

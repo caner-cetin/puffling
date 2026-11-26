@@ -1,0 +1,138 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#include "par.h"
+#include <pthread.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
+
+/* The collision model tags brushes and patches with a per-trace visit
+ * stamp. Give every worker a disjoint high-bit range once, at thread
+ * start, so parallel traces never read another thread's marks. The pool
+ * lives for the whole process, so a worker's stamp keeps increasing and
+ * old marks always sit below it. */
+extern _Thread_local int cmStamp;
+
+#define PAR_MAX 8
+
+typedef struct {
+	parPool *pool;
+	int tid;
+	pthread_t thread;
+} parWorker;
+
+struct parPool {
+	int threads;              /* including the calling thread */
+	int live;                 /* worker threads actually created */
+	pthread_mutex_t mu;
+	pthread_cond_t go;
+	pthread_cond_t done;
+	int generation;
+	int pending;
+	int shutdown;
+	parRangeFn fn;
+	void *ctx;
+	int from[PAR_MAX];
+	int to[PAR_MAX];
+	parWorker workers[PAR_MAX];
+};
+
+static void *parWorkerMain( void *arg ) {
+	parWorker *w = ( parWorker * )arg;
+	parPool *p = w->pool;
+	int seen = 0;
+	if ( w->tid > 0 )
+		cmStamp = w->tid << 28;
+	for ( ;; ) {
+		parRangeFn fn;
+		void *ctx;
+		int from, to;
+		pthread_mutex_lock( &p->mu );
+		while ( p->generation == seen && !p->shutdown )
+			pthread_cond_wait( &p->go, &p->mu );
+		if ( p->shutdown ) {
+			pthread_mutex_unlock( &p->mu );
+			break;
+		}
+		seen = p->generation;
+		fn = p->fn;
+		ctx = p->ctx;
+		from = p->from[w->tid];
+		to = p->to[w->tid];
+		pthread_mutex_unlock( &p->mu );
+		if ( from < to ) fn( ctx, w->tid, from, to );
+		pthread_mutex_lock( &p->mu );
+		if ( --p->pending == 0 ) pthread_cond_signal( &p->done );
+		pthread_mutex_unlock( &p->mu );
+	}
+	return NULL;
+}
+
+static int parDefaultThreads( void ) {
+	const char *env = getenv( "PUFFLING_THREADS" );
+	int n = env && *env ? atoi( env ) : 8;
+	if ( n < 1 ) n = 1;
+	if ( n > PAR_MAX ) n = PAR_MAX;   /* 8 windows of 2^28 stamps */
+	return n;
+}
+
+static parPool *parCreate( int threads ) {
+	parPool *p = calloc( 1, sizeof( *p ) );
+	int i;
+	if ( !p ) return NULL;
+	p->threads = threads;
+	pthread_mutex_init( &p->mu, NULL );
+	pthread_cond_init( &p->go, NULL );
+	pthread_cond_init( &p->done, NULL );
+	for ( i = 1; i < threads; i++ ) {
+		p->workers[i].pool = p;
+		p->workers[i].tid = i;
+		if ( pthread_create( &p->workers[i].thread, NULL, parWorkerMain, &p->workers[i] ) == 0 )
+			p->live++;
+		else
+			break;
+	}
+	p->threads = p->live + 1;
+	return p;
+}
+
+parPool *parShared( void ) {
+	static parPool *pool;
+	static int failed;
+	int n;
+	if ( pool ) return pool;
+	if ( failed ) return NULL;
+	n = parDefaultThreads();
+	pool = parCreate( n );
+	if ( !pool ) failed = 1;
+	return pool;
+}
+
+int parThreads( parPool *pool ) {
+	return pool ? pool->threads : 1;
+}
+
+void parRanges( parPool *pool, int n, parRangeFn fn, void *ctx ) {
+	int nt, t;
+	if ( !pool || pool->threads <= 1 || n <= 1 ) {
+		if ( n > 0 ) fn( ctx, 0, 0, n );
+		return;
+	}
+	nt = pool->threads;
+	if ( nt > n ) nt = n;
+	for ( t = 0; t < nt; t++ ) {
+		pool->from[t] = t * n / nt;
+		pool->to[t] = ( t + 1 ) * n / nt;
+	}
+	for ( ; t < PAR_MAX; t++ ) pool->from[t] = pool->to[t] = 0;
+	pthread_mutex_lock( &pool->mu );
+	pool->fn = fn;
+	pool->ctx = ctx;
+	pool->pending = pool->live;
+	pool->generation++;
+	pthread_cond_broadcast( &pool->go );
+	pthread_mutex_unlock( &pool->mu );
+	if ( pool->from[0] < pool->to[0] ) fn( ctx, 0, pool->from[0], pool->to[0] );
+	pthread_mutex_lock( &pool->mu );
+	while ( pool->pending > 0 ) pthread_cond_wait( &pool->done, &pool->mu );
+	pthread_mutex_unlock( &pool->mu );
+}

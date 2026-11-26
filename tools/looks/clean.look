@@ -1,0 +1,14 @@
+# The default content look: neutral, with no LUT unless one is added here.
+# A film-stock LUT can add a cast to the game's already-warm stone; keep the
+# default parametric so the map's own color survives.
+exposure = 0
+contrast = 1.03
+lift = 0.004
+gain = 1
+saturation = 1.04
+bloom = 0.12
+bloom_threshold = 0.78
+vignette = 0.12
+sharpen = 0.18
+deband = 0.6
+grain = 0

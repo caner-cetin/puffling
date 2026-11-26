@@ -1,0 +1,71 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* The hop-lattice A*: a deterministic best-first search over the same
+ * closed-form hop edges the rest of the tool uses. The state is the full
+ * player state, the cost is the game time the hop really consumed, and
+ * the Recast cost-to-go field supplies the heuristic. No sampling, no
+ * seeds: one run is reproducible. */
+#ifndef PUFFLING_LATTICE_H
+#define PUFFLING_LATTICE_H
+
+#include "sim.h"
+#include "plan.h"
+
+typedef struct {
+	double seconds;      /* search budget after the ruler and prestart */
+	float weight;        /* initial ARA* heuristic inflation; 1.0 is plain A* */
+	float look;          /* aim lookahead along the ruler, units */
+	float hSpeed;        /* speed the distance heuristic is divided by */
+	float bucket;        /* bucket scale; 0.5 is twice as fine, 2.0 half */
+	float midBucket;     /* coarse bucket scale in the middle (0 = use bucket) */
+	float endBand;       /* arc distance from start/finish using fine bucket */
+	int maxHops;         /* roll 1..maxHops hops per edge (default 1) */
+	qboolean jumpModes;  /* sample jump modes (1 force jump, 2 ride) vs 0 auto */
+	qboolean skimModes;  /* also sample the PMF_TIME_LAND wall skim (3); with
+	                      * jumpModes off, sample auto and skim */
+	qboolean reopt;      /* per-hop 1-D heading re-optimization after search */
+	int maxStates;       /* arena cap, states */
+	int headings;        /* heading offsets sampled per hop (odd is best) */
+	float headingRange;  /* half-width of the heading fan, degrees; 30 is the
+	                      * old fixed fan, a corner that needs a U-turn
+	                      * wants 90 or more */
+	qboolean sides;      /* try both strafe sides per heading */
+	int walkHop;         /* extra no-jump edge: ticks the walk may run (0 = off) */
+	int tickCap;         /* most ticks one hop may roll */
+	qboolean prestart;   /* run the circle-jump windup first */
+	qboolean crashJunk;  /* discard wall-slam survivors */
+	float crashPrice;    /* ms charged per slam (0 = free); steers without
+	                      * rejecting a route that must scrape a wall */
+	float crashLossPrice; /* ms charged per ups of measured normal loss
+	                       * (0 = off): a 794-ups clip costs about 0.8 s */
+	float coarse;        /* cell size of the heuristic field, units; the
+	                      * ruler stays at the nav default 8. 0 and 8 load
+	                      * the fine field */
+	float maxLaunchSpeed; /* nav launch cap; 0 uses the nav default (1600)
+	                       * or the ruler's declared cap */
+	qboolean pads;       /* include the floating teleport volumes in the nav */
+	qboolean windupFan;  /* fan the windup over crossing directions and
+	                      * search each in its own process */
+	qboolean cornerWindup; /* hand the windup over at the first corner past
+	                        * the line, not at the line itself: the beam
+	                        * crosses turned and rides the corner face */
+	int windup;          /* with the fan, search only this windup (-1: all) */
+	qboolean hasWindupTo; /* hand over after a second grounded gate, the
+	                       * launch lip, rather than at the start line */
+	float windupTo[2];   /* that lip's x y */
+	const char *prefix;  /* a plan to hand over from instead of windups: each
+	                      * cut along it becomes a root */
+	float cutFrom, cutStep;  /* ruler arcs of the first cut and the spacing */
+	int cutOffset;       /* ticks to roll past the cut landing before the
+	                      * handover, so the root keeps the plan's jump */
+	qboolean cutAir;     /* cut on the first airborne tick past each arc
+	                      * instead of waiting for a landing */
+	qboolean firstJump;  /* the root's first edge must jump, never ride */
+} latticeCfg;
+
+void latticeDefaults( latticeCfg *c );
+
+/* Runs the search and appends the windup (when enabled) and the winning
+ * hops to `out`. Returns the DeFRaG run in ms, -1 when no run finished. */
+int runLattice( const simWorld *w, const char *ruler, const latticeCfg *cfg, plan *out );
+
+#endif

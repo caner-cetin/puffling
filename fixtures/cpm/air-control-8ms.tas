@@ -1,0 +1,6 @@
+# CPM micro-test at 8 ms: run east, jump, then hold W with the view 90
+# degrees off. The 32 ms plan's rows are four times longer here, so the
+# run covers the same wall time at 125 fps.
+input 100 127 0 0 0 0
+input 4 127 0 127 0 0
+input 100 127 0 0 90 0

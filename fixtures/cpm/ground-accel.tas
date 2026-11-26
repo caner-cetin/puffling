@@ -1,0 +1,2 @@
+# CPM micro-test: ground acceleration from rest (accel 15, friction 6).
+input 40 127 0 0 90 0

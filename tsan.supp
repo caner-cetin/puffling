@@ -1,0 +1,21 @@
+# ThreadSanitizer suppressions for puffling's checking build.
+#
+# The vendored ioq3 collision model caches a per-thread visit stamp in each
+# brush's and patch's checkcount field. Workers offset their stamps into
+# disjoint high-bit ranges, so a value written by another worker is never
+# equal to this worker's stamp and the cache stays correct. The write is
+# still a data race by the memory model; fixing it needs per-thread
+# checkcount storage in the engine, which is outside puffling's sources.
+race:CM_TraceThroughLeaf
+race:CM_TraceThroughBrush
+race:CM_TraceThroughPatch
+race:CM_TestInLeaf
+race:CM_TestBoxInBrush
+race:CM_PositionTest
+race:CM_CheckBrushes
+race:CM_CheckPatch
+# The collision statistics counters (c_pointcontents, c_traces,
+# c_brush_traces) are incremented from every worker. They feed the engine's
+# "cm_stats" print only and no decision in the simulator.
+race:CM_PointContents
+race:CM_Trace

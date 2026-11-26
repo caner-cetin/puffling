@@ -1,0 +1,7 @@
+# CPM micro-test at 8 ms: pure side strafe (movementDir 6) with velocity
+# 90 degrees off the wish direction: wishspeed 30, accel 70. The 32 ms
+# plan's rows are four times longer here, so the run covers the same wall
+# time at 125 fps.
+input 40 0 127 0 180 0
+input 4 0 127 127 180 0
+input 120 0 127 0 90 0

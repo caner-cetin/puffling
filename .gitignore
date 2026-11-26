@@ -1,0 +1,42 @@
+# macOS metadata.
+.DS_Store
+
+# Builds (build/release and its siblings) and the nav cache.
+build/
+build-*/
+.cache/
+
+third-party/libcmaes/
+
+# The vendored oDFe tree is source only. Its builds, app bundles and the
+# libraries a build drops beside the executable are generated.
+third-party/odfe/build/
+third-party/odfe/build-*/
+third-party/odfe/*.app/
+third-party/odfe/**/*.app/
+
+# Prepared game data (OpenArena, DeFRaG and the course BSPs). Never tracked.
+gamedata/
+
+# Local data under data/: map BSPs, rulers, plans, states and reports. None
+# of it is tracked; `just tas-map <map>` fills build/data instead.
+data/**/*.bsp
+data/**/*.pk3
+data/**/*.tas
+data/**/*.state
+data/**/*.defi
+data/*.txt
+data/*.png
+data/plat-*.json
+data/cpm/*.txt
+data/segments/
+
+# Generated plans and refiner output. The tools write to build/plans/, and
+# nothing generated belongs in the project root.
+/*.tas
+/*.state
+/*.csv
+*.refined
+*.cem
+*.cmaes
+*.nlopt
