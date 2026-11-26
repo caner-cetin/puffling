@@ -299,6 +299,14 @@ The first form sweeps speed and yaw and finds the slowest landing. The
 and peak, checks `--to`, and can write the exact plan. A nav edge is a route
 link only after this replay lands on its node.
 
+A rocket jump at a ledge lip has to fire while the runner is still over the
+floor, so the launcher must be raised before the handover. `arc --prefix-weapon
+WP --prefix-weapon-from T` selects the weapon from prefix tick T, and `lattice
+--cut-tick N` hands over at an exact prefix tick instead of a ruler arc. The
+simulator models every `weapon_rocketlauncher` pickup and `fire_rocket`'s 900
+ups and 50 ms missile prestep; see `data/kragle-rl-chute.md` for the kragle
+measurement.
+
 For a launch from an existing run, replay the prefix instead of reconstructing
 its speed and heading:
 

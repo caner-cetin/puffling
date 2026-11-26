@@ -575,6 +575,7 @@ void latticeDefaults( latticeCfg *c ) {
 	c->windup = -1;
 	c->cutFrom = 1000.0f;
 	c->cutStep = 500.0f;
+	c->cutTick = -1;
 	c->cutOffset = 0;
 	c->cutAir = qfalse;
 	c->firstJump = qfalse;
@@ -662,6 +663,7 @@ int runLattice( const simWorld *w, const char *ruler, const latticeCfg *cfg, pla
 		plan acc;
 		int t, tk, wasAir = 0;
 		float nextCut = cfg->cutFrom;
+		int exactCut = cfg->cutTick;
 		int cutCountdown = -1;
 		memset( &acc, 0, sizeof( acc ) );
 		simInitPlayer( w, &q );
@@ -673,26 +675,29 @@ int runLattice( const simWorld *w, const char *ruler, const latticeCfg *cfg, pla
 				int seg = 0;
 				planRowCmd( &pp.rows[t], tk, &cmd );
 				simStep( w, &q, &cmd );
-				planPush( &acc, 1, cmd.forward, cmd.right, cmd.up, cmd.yaw, cmd.pitch, cmd.attack );
+				planPushW( &acc, 1, cmd.forward, cmd.right, cmd.up, cmd.yaw, cmd.pitch, cmd.attack, cmd.weapon );
 				s = stitchProjectLine( refs, arc, refCount, &seg, q.ps.origin, &cross );
-				if ( cutCountdown < 0 && q.started && s >= nextCut
-					&& rootCount < LATTICE_MAX_ROOTS
-					&& ( cfg->cutAir ? !simGrounded( &q.ps )
-						: ( wasAir && simGrounded( &q.ps ) ) ) ) {
+				if ( cutCountdown < 0 && rootCount < LATTICE_MAX_ROOTS
+					&& ( exactCut >= 0
+						? ( q.steps >= exactCut && simGrounded( &q.ps ) )
+						: ( q.started && s >= nextCut
+							&& ( cfg->cutAir ? !simGrounded( &q.ps )
+								: ( wasAir && simGrounded( &q.ps ) ) ) ) ) ) {
 					/* cfg->cutOffset rolls the plan's own next ticks
 					 * (the leave-the-ground jump) before the handover:
 					 * a root on the landing tick has the jump key held or
 					 * not yet pressed, and the search then rides the floor
 					 * out of a fast landing */
 					cutCountdown = cfg->cutOffset;
+					if ( exactCut >= 0 ) exactCut = -1;
 				}
 				if ( cutCountdown == 0 ) {
 					int r;
 					roots[rootCount] = q;
 					memset( &pres[rootCount], 0, sizeof( pres[rootCount] ) );
 					for ( r = 0; r < acc.count; r++ )
-						planPush( &pres[rootCount], 1, ( int )acc.rows[r].f0, ( int )acc.rows[r].r0,
-							( int )acc.rows[r].u0, acc.rows[r].yaw0, acc.rows[r].pitch0, ( int )acc.rows[r].a0 );
+						planPushW( &pres[rootCount], 1, ( int )acc.rows[r].f0, ( int )acc.rows[r].r0,
+							( int )acc.rows[r].u0, acc.rows[r].yaw0, acc.rows[r].pitch0, ( int )acc.rows[r].a0, ( int )acc.rows[r].w0 );
 					printf( "lattice: cut %d at arc %.0f, %.0f %.0f, speed %.0f, tick %d\n", rootCount, (double)(s),
 						(double)(q.ps.origin[0]), (double)(q.ps.origin[1]),
 						(double)(sqrtf( q.ps.velocity[0] * q.ps.velocity[0] + q.ps.velocity[1] * q.ps.velocity[1] )), q.steps );
@@ -825,8 +830,8 @@ int runLattice( const simWorld *w, const char *ruler, const latticeCfg *cfg, pla
 			plan cp = planParse( paths[bestK] );
 			for ( i = 0; i < cp.count; i++ ) {
 				const planRow *r = &cp.rows[i];
-				planPush( out, r->ticks, ( int )r->f0, ( int )r->r0, ( int )r->u0,
-					r->yaw0, r->pitch0, ( int )r->a0 );
+				planPushW( out, r->ticks, ( int )r->f0, ( int )r->r0, ( int )r->u0,
+					r->yaw0, r->pitch0, ( int )r->a0, ( int )r->w0 );
 			}
 			planFree( &cp );
 			printf( "lattice: chose windup %d, run %d ms\n", bestK, bestRun );
@@ -1214,8 +1219,8 @@ int runLattice( const simWorld *w, const char *ruler, const latticeCfg *cfg, pla
 	if ( useEntry ) {
 		for ( i = 0; i < pre.count; i++ ) {
 			const planRow *r = &pre.rows[i];
-			planPush( out, r->ticks, ( int )r->f0, ( int )r->r0, ( int )r->u0,
-				r->yaw0, r->pitch0, ( int )r->a0 );
+			planPushW( out, r->ticks, ( int )r->f0, ( int )r->r0, ( int )r->u0,
+				r->yaw0, r->pitch0, ( int )r->a0, ( int )r->w0 );
 		}
 	}
 	{

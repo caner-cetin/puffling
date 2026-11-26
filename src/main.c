@@ -162,7 +162,7 @@ int main( int argc, char **argv ) {
 			"  puffling launch <bsp> --from x y z --yaw Y --to x y z [--radius R] [--min V] [--max V] [--step V] [--spread D] [--jump-ticks N] [--out plan.tas]\n"
 			"  puffling launch <bsp> --from x y z --yaw Y --speed V --steer N --pre 0|1 [--ticks N] [--to x y z] [--trace] [--out plan.tas]\n"
 			"  puffling arc <bsp> --from x y z --yaw Y --speed S [--jump1 N] [--jump2 N] [--bounce] [--strafe] [--box x0 x1 y0 y1 z0 z1] [--out plan.tas]\n"
-			"  puffling arc <bsp> --prefix plan.tas --prefix-ticks N --yaw Y [--policies --jump-ticks N --jump2-ticks N --require-double --csv F] [--box x0 x1 y0 y1 z0 z1] [--out full-plan.tas]\n"
+			"  puffling arc <bsp> --prefix plan.tas --prefix-ticks N [--prefix-weapon WP --prefix-weapon-from T] --yaw Y [--policies --jump-ticks N --jump2-ticks N --require-double --csv F] [--box x0 x1 y0 y1 z0 z1] [--out full-plan.tas]\n"
 			"  puffling windup <bsp> --gate x y --to x y [--width N] [--ticks N] [--full] [--out plan.tas]\n"
 			"  puffling windspeed <bsp> <plan> --lip x y [--cp N] [--pop N] [--iters N] [--method cem|cmaes|nlopt] [--out plan]\n"
 			"  puffling probe <bsp> <x> <y> [z]\n"
@@ -172,7 +172,7 @@ int main( int argc, char **argv ) {
 			"  puffling state <bsp> <plan.tas>\n"
 			"  puffling contacts <bsp> <plan.tas> [--ruler R] [--all]\n"
 			"  puffling compare <bsp> <plan.tas> <engine-tas-inputs.csv> [--tolerance U]\n"
-			"  puffling lattice <bsp> [--ruler R] [--time S] [--out plan.tas] [--epsilon E] [--h-speed V] [--bucket B] [--headings N] [--sides] [--tick-cap N] [--walk-hop N] [--max-states N] [--look U] [--no-prestart] [--windup-to x y] [--fan] [--corner-windup] [--windup K] [--prefix plan --cut-from A --cut-step S [--cut-air] [--cut-offset N] [--first-jump]] [--coarse U] [--pads] [--max-launch-speed V] [--crashjunk] [--crash-price MS] [--crash-loss MS_PER_UPS] [--skims]\n"
+			"  puffling lattice <bsp> [--ruler R] [--time S] [--out plan.tas] [--epsilon E] [--h-speed V] [--bucket B] [--headings N] [--sides] [--tick-cap N] [--walk-hop N] [--max-states N] [--look U] [--no-prestart] [--windup-to x y] [--fan] [--corner-windup] [--windup K] [--prefix plan --cut-from A --cut-step S [--cut-tick N] [--cut-air] [--cut-offset N] [--first-jump]] [--coarse U] [--pads] [--max-launch-speed V] [--crashjunk] [--crash-price MS] [--crash-loss MS_PER_UPS] [--skims]\n"
 			"  puffling tbeam <bsp> --ruler R [--spawn x y z yaw] [--spawn-vel vx vy vz] [--spawn-jump ms] [--spawn-started step] [--dump-arc A N DIR] [--width N] [--ticks N] [--out plan.tas]\n"
 			"  puffling stitch <bsp> --refs R [--window N] [--from x y z vx vy vz yaw | --from-state FILE] [--out plan.tas]\n"
 			"  puffling follow <bsp> --refs LINE [--refs LINE ...] [--from x y z vx vy vz yaw | --from-state FILE] [--gravity N]\n"
@@ -778,6 +778,7 @@ int main( int argc, char **argv ) {
 			else if ( !strcmp( argv[i], "--prefix" ) && i + 1 < argc ) cfg.prefix = argv[++i];
 			else if ( !strcmp( argv[i], "--cut-from" ) && i + 1 < argc ) cfg.cutFrom = (float)(atof( argv[++i] ));
 			else if ( !strcmp( argv[i], "--cut-step" ) && i + 1 < argc ) cfg.cutStep = (float)(atof( argv[++i] ));
+			else if ( !strcmp( argv[i], "--cut-tick" ) && i + 1 < argc ) cfg.cutTick = atoi( argv[++i] );
 			else if ( !strcmp( argv[i], "--cut-offset" ) && i + 1 < argc ) cfg.cutOffset = atoi( argv[++i] );
 			else if ( !strcmp( argv[i], "--cut-air" ) ) cfg.cutAir = qtrue;
 			else if ( !strcmp( argv[i], "--first-jump" ) ) cfg.firstJump = qtrue;

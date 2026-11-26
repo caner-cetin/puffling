@@ -55,6 +55,7 @@ typedef struct {
 	const char *prefix;  /* a plan to hand over from instead of windups: each
 	                      * cut along it becomes a root */
 	float cutFrom, cutStep;  /* ruler arcs of the first cut and the spacing */
+	int cutTick;         /* exact prefix tick to hand over at (-1: use arcs) */
 	int cutOffset;       /* ticks to roll past the cut landing before the
 	                      * handover, so the root keeps the plan's jump */
 	qboolean cutAir;     /* cut on the first airborne tick past each arc

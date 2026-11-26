@@ -8,6 +8,7 @@
  *   puffling arc <bsp> --from ... --yaw Y --min V --max V --step V
  *                    [--jump-ticks N] [--ticks T]
  *   puffling arc <bsp> --prefix plan.tas --prefix-ticks N --yaw Y
+ *                    [--prefix-weapon WP --prefix-weapon-from T]
  *                    [--policies --jump-ticks N --jump2-ticks N]
  *                    [--require-double] [--csv F] [--out full-plan.tas]
  *
@@ -201,9 +202,13 @@ static void arcPolicyName( char *buf, size_t n, int jump1, int jump2, int air ) 
 
 /* Replay rather than reconstructing a CSV state: haste, held jump, landing
  * flags and the double window all affect the next command. Expand prefix
- * commands before recording, including a partially consumed ramp. */
+ * commands before recording, including a partially consumed ramp. A
+ * prefix weapon (WP_*; 5 is the rocket launcher) may be selected from a
+ * chosen tick so the launcher is already raised at the cut: a rocket jump
+ * off a ledge has to fire while the runner is still over the floor, and a
+ * weapon selected on the flight's first tick is still in its raise. */
 static int arcPrefix( const simWorld *w, const char *path, int ticks,
-	simPlayer *p, plan *rec ) {
+	int prefixWeapon, int prefixWeaponFrom, simPlayer *p, plan *rec ) {
 	plan pl = planParse( path );
 	int n = 0;
 	if ( !pl.count || ticks < 0 ) { planFree( &pl ); return 0; }
@@ -212,6 +217,7 @@ static int arcPrefix( const simWorld *w, const char *path, int ticks,
 		for ( int t = 0; t < pl.rows[i].ticks && n < ticks; t++, n++ ) {
 			simCmd cmd;
 			planRowCmd( &pl.rows[i], t, &cmd );
+			if ( prefixWeapon > 0 && n >= prefixWeaponFrom ) cmd.weapon = prefixWeapon;
 			simStep( w, p, &cmd );
 			if ( rec ) planPushW( rec, 1, cmd.forward, cmd.right, cmd.up,
 				cmd.yaw, cmd.pitch, cmd.attack, cmd.weapon );
@@ -281,7 +287,7 @@ static int arcPolicies( const simWorld *w, const simPlayer *initial,
 		simPlayer p;
 		arcPoint takeoff, landing;
 		float peak, maxSpeed;
-		if ( !arcPrefix( w, prefixPath, prefixTicks, &p, &rec ) ) { planFree( &rec ); return 2; }
+		if ( !arcPrefix( w, prefixPath, prefixTicks, 0, 0, &p, &rec ) ) { planFree( &rec ); return 2; }
 		arcFlight( w, initial, from, yaw, 0, simXY( &initial->ps ), bestJ, bestJ2,
 			bestAir, ticks, 0, strafe, bounce, -1, 0, box, &rec,
 			&takeoff, &landing, &peak, &maxSpeed );
@@ -303,6 +309,7 @@ int arcMain( const simWorld *w, int argc, char **argv ) {
 	arcBox box;
 	const char *prefixPath = NULL, *csvPath = NULL;
 	int prefixTicks = -1, policies = 0, entryOverride = 0, requireDouble = 0;
+	int prefixWeapon = 0, prefixWeaponFrom = 0;
 	simPlayer initial;
 	const simPlayer *entry = NULL;
 	memset( &box, 0, sizeof( box ) );
@@ -328,6 +335,8 @@ int arcMain( const simWorld *w, int argc, char **argv ) {
 		else if ( !strcmp( argv[i], "--out" ) && i + 1 < argc ) outPath = argv[++i];
 		else if ( !strcmp( argv[i], "--prefix" ) && i + 1 < argc ) prefixPath = argv[++i];
 		else if ( !strcmp( argv[i], "--prefix-ticks" ) && i + 1 < argc ) prefixTicks = atoi( argv[++i] );
+		else if ( !strcmp( argv[i], "--prefix-weapon" ) && i + 1 < argc ) prefixWeapon = atoi( argv[++i] );
+		else if ( !strcmp( argv[i], "--prefix-weapon-from" ) && i + 1 < argc ) prefixWeaponFrom = atoi( argv[++i] );
 		else if ( !strcmp( argv[i], "--policies" ) ) policies = 1;
 		else if ( !strcmp( argv[i], "--require-double" ) ) requireDouble = 1;
 		else if ( !strcmp( argv[i], "--csv" ) && i + 1 < argc ) csvPath = argv[++i];
@@ -350,7 +359,7 @@ int arcMain( const simWorld *w, int argc, char **argv ) {
 		}
 	}
 	if ( prefixPath ) {
-		if ( entryOverride || sweep || !arcPrefix( w, prefixPath, prefixTicks, &initial, NULL ) ) {
+		if ( entryOverride || sweep || !arcPrefix( w, prefixPath, prefixTicks, prefixWeapon, prefixWeaponFrom, &initial, NULL ) ) {
 			fprintf( stderr, "arc: prefix needs an alive grounded cut and no --from/--speed/speed sweep\n" );
 			return 2;
 		}
@@ -396,7 +405,7 @@ int arcMain( const simWorld *w, int argc, char **argv ) {
 		arcPolicyName( name, sizeof( name ), jump1, jump2, air );
 		printf( "arc: %s\n", name );
 		memset( &rec, 0, sizeof( rec ) );
-		if ( prefixPath && outPath && !arcPrefix( w, prefixPath, prefixTicks, &initial, &rec ) ) {
+		if ( prefixPath && outPath && !arcPrefix( w, prefixPath, prefixTicks, prefixWeapon, prefixWeaponFrom, &initial, &rec ) ) {
 			planFree( &rec ); return 2;
 		}
 		landed = arcFlight( w, entry, from, yaw, yawRate, speed, jump1, jump2, air, tickCap, trace, strafe, bounce,
