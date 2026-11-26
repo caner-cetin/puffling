@@ -52,12 +52,12 @@ static float arcVelHeading( const playerState_t *ps ) {
 	return ( float )( atan2f( ps->velocity[1], ps->velocity[0] ) * 180.0f / (float)M_PI );
 }
 
-static void arcCmd( float yaw, float yawRate, int tick, int air, int grounded, int up, simCmd *cmd ) {
+static void arcCmd( float yaw, float yawRate, int tick, int air, int grounded, int up, int standTicks, simCmd *cmd ) {
 	memset( cmd, 0, sizeof( *cmd ) );
 	cmd->yaw = grounded ? yaw : yaw + yawRate * ( float )( tick );
 	cmd->up = up;
 	if ( grounded ) {
-		cmd->forward = 127;
+		cmd->forward = tick < standTicks ? 0 : 127;
 		return;
 	}
 	switch ( air ) {
@@ -87,7 +87,7 @@ static int arcOnBox( const arcBox *b, const arcPoint *p ) {
 /* Fly one policy. Returns the landing tick, or -1. */
 static int arcFlight( const simWorld *w, const float *from, float yaw, float yawRate, float speed,
 	int jump1, int jump2, int air, int ticks, int trace, int strafe, int bounce,
-	const arcBox *box, plan *rec, arcPoint *takeoff, arcPoint *landing, float *peakZ, float *maxSpeed ) {
+	int fireTick, int standTicks, const arcBox *box, plan *rec, arcPoint *takeoff, arcPoint *landing, float *peakZ, float *maxSpeed ) {
 	simPlayer p;
 	simCmd cmd;
 	float rad = yaw * ( float )M_PI / 180.0f;
@@ -118,9 +118,18 @@ static int arcFlight( const simWorld *w, const float *from, float yaw, float yaw
 			cmd.right = -side * 127;
 			cmd.up = up;
 		} else {
-			arcCmd( yaw, yawRate, k, air, grounded, up, &cmd );
+			arcCmd( yaw, yawRate, k, air, grounded, up, standTicks, &cmd );
 		}
-		if ( rec ) planPush( rec, 1, cmd.forward, cmd.right, cmd.up, cmd.yaw, cmd.pitch, cmd.attack );
+		if ( fireTick >= 0 ) {
+			/* hold the launcher from the first tick so PM_Weapon's
+			 * 450 ms raise finishes before the jump, then fire down */
+			cmd.weapon = WP_ROCKET_LAUNCHER;
+			if ( k == fireTick ) {
+				cmd.attack = 1;
+				cmd.pitch = 89.0f;
+			}
+		}
+		if ( rec ) planPushW( rec, 1, cmd.forward, cmd.right, cmd.up, cmd.yaw, cmd.pitch, cmd.attack, cmd.weapon );
 		simStep( w, &p, &cmd );
 		if ( p.dead ) return -1;
 		if ( p.ps.origin[2] > *peakZ ) *peakZ = p.ps.origin[2];
@@ -177,6 +186,7 @@ int arcMain( const simWorld *w, int argc, char **argv ) {
 	float yawRate = 0.0f, rateMin = 0.0f, rateMax = 0.0f, rateStep = 0.0f;
 	int yawSweep = 0;
 	int tickCap = ARC_TICKS, jumpTicks = 60, jump1 = 0, jump2 = ARC_NEVER, air = 0;
+	int fireTick = ARC_NEVER, standTicks = 0;
 	const char *outPath = NULL;
 	int haveFrom = 0, sweep = 0, trace = 0, strafe = 0, bounce = 0, i;
 	int jump2Ticks = 0;
@@ -201,6 +211,8 @@ int arcMain( const simWorld *w, int argc, char **argv ) {
 		else if ( !strcmp( argv[i], "--strafe" ) ) strafe = 1;
 		else if ( !strcmp( argv[i], "--bounce" ) ) bounce = 1;
 		else if ( !strcmp( argv[i], "--out" ) && i + 1 < argc ) outPath = argv[++i];
+		else if ( !strcmp( argv[i], "--fire" ) && i + 1 < argc ) fireTick = atoi( argv[++i] );
+		else if ( !strcmp( argv[i], "--stand" ) && i + 1 < argc ) standTicks = atoi( argv[++i] );
 		else if ( !strcmp( argv[i], "--jump2-ticks" ) && i + 1 < argc ) jump2Ticks = atoi( argv[++i] );
 		else if ( !strcmp( argv[i], "--yaw-rate" ) && i + 1 < argc ) yawRate = (float)(atof( argv[++i] ));
 		else if ( !strcmp( argv[i], "--yaw-sweep" ) && i + 3 < argc ) {
@@ -239,7 +251,7 @@ int arcMain( const simWorld *w, int argc, char **argv ) {
 		printf( "arc: %s\n", name );
 		memset( &rec, 0, sizeof( rec ) );
 		landed = arcFlight( w, from, yaw, yawRate, speed, jump1, jump2, air, tickCap, trace, strafe, bounce,
-			box.set ? &box : NULL, outPath ? &rec : NULL,
+			fireTick, standTicks, box.set ? &box : NULL, outPath ? &rec : NULL,
 			&takeoff, &landing, &peak, &maxSpeed );
 		if ( takeoff.valid )
 			printf( "arc: takeoff tick %d at %.1f %.1f %.1f, speed %.1f, vz %.1f\n",
@@ -293,7 +305,7 @@ int arcMain( const simWorld *w, int argc, char **argv ) {
 			arcPoint takeoff, landing;
 			float peak, maxSpeed;
 			int landed = arcFlight( w, from, yaw, rate, s, j, j2, a, tickCap, 0, strafe, bounce,
-				box.set ? &box : NULL, NULL,
+				fireTick, standTicks, box.set ? &box : NULL, NULL,
 				&takeoff, &landing, &peak, &maxSpeed );
 			if ( landed < 0 ) continue;
 			if ( box.set ) {

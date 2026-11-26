@@ -325,10 +325,24 @@ The two middle gaps, measured with `puffling arc`:
 | 40 to 41, from the leg's mid-ramp landing | about 1170 | 1098 |
 | 41 to 42, from 41's east edge | 1175 | about 1050 |
 
-The 41-to-42 flight at 1050 with the arc's analytic strafe misses by 8
-units; the arc's strafe also decays the 40-to-41 flight (1038 to 366 by
-the landing), so it is not the chain controller. The chain itself has not
-been flown: the platform route's 1,500 rung at 41-to-42 cannot start from
-the 1050 landing, and its A* dead-ends west at platform 39 on the nav
-heuristic. The remaining question is the chain's own roll over these two
-gaps, not a new technique.
+The chain has now been flown from the swept platform edges. The swept
+path 40 to 41 to 42 is 5 waypoints over 2 edges, and the chain's own beam
+answers the first gap: from the seed at 1098 the hop reaches about 1013
+of the 1071 units to platform 41. The best states peak at z 2594 on the
+ramp's east edge (x -3848) and die over the gap. The east-edge launch
+that costs 1000 needs a 247-unit ground run, and at 1098 the floor
+friction takes about 52 ups a tick, so the run arrives far too slow. The
+41-to-42 gap was not reached; its bare threshold is 1175.
+
+The rocket launcher is on the far side of that gap. The map has three
+RLs at (6880/7008/7136, -1696, 3696) over a ledge that stands at 3672.1
+(the floor is 3648). The arc tool can now stand still for the 450 ms
+raise, jump and fire: the boost takes vz from 150 to 482, peaks at
+z 3866.6, and lands back on the ledge at tick 273. The start side cannot
+reach the ledge while 40-to-41 fails, so the rocket jump is not the
+start-side mechanism.
+
+The remaining lever is the launch: 1098 against about 1150 to 1170 for
+the 40-to-41 hop. The windup reaches 1214 on the flat but cannot carry it
+to the edge; the edge handover is 1025. That is a windup problem, not a
+new technique.
