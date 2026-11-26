@@ -150,6 +150,7 @@ typedef struct {
 	int partialEdges;       /* write the best chain after this many edges (0: all) */
 	const char *seed;       /* a plan to resume from instead of a windup */
 	int seedTicks;
+	const char *ruler;      /* a tool-generated line to guide the chain */
 	int verbose;
 } platChainCfg;
 

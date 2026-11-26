@@ -85,6 +85,7 @@ typedef struct {
 	int nNodes, capNodes;
 	int *cur, *next;        /* layer ids */
 	float leg1Start;
+	const char *ruler;
 } chain;
 
 static float chainAngNorm( float a ) {
@@ -97,6 +98,48 @@ static float chainAngNorm( float a ) {
 
 static int wpSame( const chainWp *a, const chainWp *b ) {
 	return hypotf( a->x - b->x, a->y - b->y ) < 2.0f && fabsf( a->z - b->z ) < 2.0f;
+}
+
+/* A tool-generated line (the nav ruler) as the chain's waypoints. The
+ * platform route prices edges at a speed rung, and a rung can straddle the
+ * speed a landing really carries; the chain flies the pmove, so it only
+ * needs the line's geometry. */
+static int chainLoadRuler( const char *path, chainWp **outWp, int *outN ) {
+	FILE *f = fopen( path, "r" );
+	char line[512];
+	chainWp *wp;
+	int cap = 1024, n = 0, i;
+	float arc = 0.0f;
+	if ( !f ) return 0;
+	wp = malloc( ( size_t )cap * sizeof( *wp ) );
+	if ( !wp ) { fclose( f ); return 0; }
+	while ( fgets( line, sizeof( line ), f ) ) {
+		float x, y, z;
+		if ( line[0] == '#' || line[0] == '\n' || line[0] == '\r' ) continue;
+		if ( sscanf( line, "%f %f %f", &x, &y, &z ) != 3 ) continue;
+		if ( n > 0 && wpSame( &wp[n - 1], &( chainWp ){ .x = x, .y = y, .z = z, .cell = -1, .plat = -1 } ) ) continue;
+		if ( n == cap ) {
+			chainWp *grown;
+			cap *= 2;
+			grown = realloc( wp, ( size_t )cap * sizeof( *wp ) );
+			if ( !grown ) { free( wp ); fclose( f ); return 0; }
+			wp = grown;
+		}
+		memset( &wp[n], 0, sizeof( wp[n] ) );
+		wp[n].x = x; wp[n].y = y; wp[n].z = z;
+		wp[n].cell = -1; wp[n].plat = -1;
+		n++;
+	}
+	fclose( f );
+	if ( n < 2 ) { free( wp ); return 0; }
+	for ( i = 1; i < n; i++ ) {
+		float dx = wp[i].x - wp[i - 1].x, dy = wp[i].y - wp[i - 1].y;
+		arc += sqrtf( dx * dx + dy * dy );
+		wp[i].arc = arc;
+	}
+	*outWp = wp;
+	*outN = n;
+	return 1;
 }
 
 static int chainBuildWaypoints( chain *c ) {
@@ -1119,6 +1162,7 @@ void platChainDefaults( platChainCfg *c ) {
 	c->partialEdges = 0;
 	c->seed = NULL;
 	c->seedTicks = 0;
+	c->ruler = NULL;
 	c->verbose = 1;
 }
 
@@ -1130,6 +1174,7 @@ int platChain( platWorld *pw, const platChainCfg *cfg, const char *planOut, cons
 	int ok;
 
 	(void )reportOut;
+	c.ruler = cfg->ruler;
 	memset( &windup, 0, sizeof( windup ) );
 	memset( &out, 0, sizeof( out ) );
 	simInitPlayer( pw->w, &entry );
@@ -1146,14 +1191,16 @@ int platChain( platWorld *pw, const platChainCfg *cfg, const char *planOut, cons
 		planFree( &sp );
 		printf( "chain: seeded from %s after %d ticks at %.0f %.0f, %.0f ups, started %d\n",
 			cfg->seed, done, entry.ps.origin[0], entry.ps.origin[1], simXY( &entry.ps ), entry.started );
-		pw->hasRouteFrom = 1;
-		pw->routeFrom[0] = entry.ps.origin[0];
-		pw->routeFrom[1] = entry.ps.origin[1];
-		pw->routeFromSpeed = simXY( &entry.ps );
-		pw->routeFromZ = entry.ps.origin[2];
-		pw->hasRouteFromZ = 1;
-		pw->hasRouteFromHeading = pw->routeFromSpeed > 1.0f;
-		pw->routeFromHeading = ( float )( atan2f( entry.ps.velocity[1], entry.ps.velocity[0] ) * 180.0 / M_PI );
+		if ( !pw->hasRouteFrom ) {
+			pw->hasRouteFrom = 1;
+			pw->routeFrom[0] = entry.ps.origin[0];
+			pw->routeFrom[1] = entry.ps.origin[1];
+			pw->routeFromSpeed = simXY( &entry.ps );
+			pw->routeFromZ = entry.ps.origin[2];
+			pw->hasRouteFromZ = 1;
+			pw->hasRouteFromHeading = pw->routeFromSpeed > 1.0f;
+			pw->routeFromHeading = ( float )( atan2f( entry.ps.velocity[1], entry.ps.velocity[0] ) * 180.0 / M_PI );
+		}
 	} else if ( cfg->windupTicks > 0 ) {
 		float dirX, dirY, gateX, gateY;
 		float cx = ( pw->w->startMins[0] + pw->w->startMaxs[0] ) * 0.5f;
@@ -1178,7 +1225,7 @@ int platChain( platWorld *pw, const platChainCfg *cfg, const char *planOut, cons
 		}
 	}
 
-	if ( !pw->route || pw->routeLen <= 0 ) {
+	if ( !cfg->ruler && ( !pw->route || pw->routeLen <= 0 ) ) {
 		if ( platRoute( pw, NULL, NULL ) < 0 ) {
 			fprintf( stderr, "platforms: the chain needs a route and the route search failed\n" );
 			return -1;
