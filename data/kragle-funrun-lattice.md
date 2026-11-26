@@ -305,47 +305,30 @@ The second jump does nothing here. `PM_CheckJump` is called only from
 press is ignored. There is no step or ramp inside the 400 ms window to
 land on, so the CPM double jump cannot extend this gap.
 
-The windup's reproduced handover is **1038 ups** at -6193.7 -8863.1 (the
-hops optimizer; the beam alone gives 1025). The 1186 and 1214 figures are
-grounded states further west on the flat, not reachable handovers: the hop
-from -6624 at 1214 passes under the ramp and falls, and running to the edge
-costs more than the jump.
+The windup's reproduced handover state is **1025 ups** at -6193.737
+-8863.147 (vx 1024, vy 32; the optimizer's printed 1038 is the score
+before the 16-bit snap). The standalone arc reads 1038 and injects the
+velocity along its yaw, so its 1156 landing is optimistic: the real
+state's velocity heading is 1.77 degrees, and a full plan that appends the
+launch rows to the windup lands at -4078.9 -8954.4 with **1098 ups**.
 
-The lip is therefore not the launch. The route leaves the flat edge:
+The launch's yaw sets the landing lane. The natural 1.77 lands at
+y -8778, ten units from platform 40's north edge; yaw -3 lands at
+y -8954, the lane's centre, and costs about 50 ups. The aligned leg is
+build/plans/kragle-leg1-aligned.tas; the rollout is 1069 moves, 8552 ms,
+ending at -4078.91 -8954.44 2554.37 with 1098.00 ups.
 
-    ./build/release/puffling arc build/data/kragle-funrun.bsp \
-      --from -6193.737 -8863.147 2472.125 --yaw 1.77 --speed 1038 \
-      --jump1 0 --jump2 9 --strafe --bounce --ticks 400 \
-      --box -4176 -3824 -9152 -8768 2515 2575 \
-      --out build/plans/launch-arc.tas
+The two middle gaps, measured with `puffling arc`:
 
-The jump at tick 0 crosses the 50-unit gap. The landing on the ramp at tick
-8 opens the second jump at tick 9, which adds the ramp redirect and the
-double's 100 ups: takeoff 954 horizontal, 781 vertical. The analytic
-air-strafe from `platroute` then carries it to x -4069.9, 78 units onto
-platform 40, at 1156 ups. Appending the 261 rows to the windup gives a full
-spawn-to-platform-40 plan:
+| gap | bare threshold | carried |
+|---|---|---|
+| 40 to 41, from the leg's mid-ramp landing | about 1170 | 1098 |
+| 41 to 42, from 41's east edge | 1175 | about 1050 |
 
-    cat build/plans/windup-hops.tas build/plans/launch-arc.tas \
-      > build/plans/kragle-leg1.tas
-    ./build/release/puffling rollout build/data/kragle-funrun.bsp \
-      build/plans/kragle-leg1.tas
-
-The rollout is 1,069 moves (8,552 ms) and ends at -4069.90 -8778.68
-2553.16 with 1156.04 ups.
-
-The arc requirements, all measured with `puffling arc`:
-
-| arc | slowest entry that lands |
-|---|---|
-| flat single, from the lip catwalk | 1900 ups |
-| lip ramp single | 1142 ups |
-| nav's site, jump tick 0 | about 1470 ups |
-| nav's site, jump tick 1 | 1100 ups |
-| flat edge, gap jump plus ramp double | 1080 ups |
-| the windup's edge state, plus the air-strafe | 1038 ups |
-
-The chain from platform 40 is the next leg. `puffling platforms --chain`
-seeds from `kragle-leg1.tas`, and `--route-from -4069.9 -8778.7` gives the
-platform route a start at the landing even though the start trigger has no
-site of its own.
+The 41-to-42 flight at 1050 with the arc's analytic strafe misses by 8
+units; the arc's strafe also decays the 40-to-41 flight (1038 to 366 by
+the landing), so it is not the chain controller. The chain itself has not
+been flown: the platform route's 1,500 rung at 41-to-42 cannot start from
+the 1050 landing, and its A* dead-ends west at platform 39 on the nav
+heuristic. The remaining question is the chain's own roll over these two
+gaps, not a new technique.

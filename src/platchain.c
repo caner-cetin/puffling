@@ -1174,7 +1174,6 @@ int platChain( platWorld *pw, const platChainCfg *cfg, const char *planOut, cons
 	int ok;
 
 	(void )reportOut;
-	c.ruler = cfg->ruler;
 	memset( &windup, 0, sizeof( windup ) );
 	memset( &out, 0, sizeof( out ) );
 	simInitPlayer( pw->w, &entry );
@@ -1238,6 +1237,7 @@ int platChain( platWorld *pw, const platChainCfg *cfg, const char *planOut, cons
 	c.maxTicks = cfg->maxTicks > 0 ? cfg->maxTicks : 4000;
 	c.partialEdges = cfg->partialEdges;
 	c.verbose = cfg->verbose;
+	c.ruler = cfg->ruler;
 	if ( !chainBuildWaypoints( &c ) ) {
 		fprintf( stderr, "platforms: the route line is too short to chain\n" );
 		free( c.wp );
