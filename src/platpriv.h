@@ -88,8 +88,8 @@ struct platWorld {
 	/* a route may start at a point instead of the start trigger */
 	int hasRouteFrom;
 	float routeFrom[2];
-	float routeFromSpeed, routeFromHeading;
-	int hasRouteFromHeading;
+	float routeFromSpeed, routeFromHeading, routeFromZ;
+	int hasRouteFromHeading, hasRouteFromZ;
 };
 
 int platLookupFlight( platWorld *pw, int site, int heading, int speedIdx, int mode );

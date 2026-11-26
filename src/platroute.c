@@ -1114,12 +1114,38 @@ int platRoute( platWorld *pw, const char *rulerOut, const char *landingsOut ) {
 	/* a route given a point (the chain's seed) starts at the nearest site;
 	 * otherwise the free windup crosses the start line at startSpeed */
 	if ( pw->hasRouteFrom ) {
-		int best = -1, hb;
+		int best = -1, hb, seedPlat = -1;
 		float bestD = 1e30f;
+		if ( pw->hasRouteFromZ ) {
+			/* the cell under the seed, so the route starts on its own
+			 * platform: the nearest site may be a 16-unit catwalk next
+			 * door with no run-off for the seed's speed */
+			int ix = ( int )floorf( ( pw->routeFrom[0] - pw->x0 ) / pw->prm.cell );
+			int iy = ( int )floorf( ( pw->routeFrom[1] - pw->y0 ) / pw->prm.cell );
+			if ( ix >= 0 && iy >= 0 && ix < pw->nx && iy < pw->ny ) {
+				int col = iy * pw->nx + ix, k, seedCell = -1;
+				float bd = 32.0f;
+				for ( k = pw->colStart[col]; k < pw->colStart[col + 1]; k++ ) {
+					float d = fabsf( pw->cells[k].z - pw->routeFromZ );
+					if ( d <= bd ) { bd = d; seedCell = k; }
+				}
+				if ( seedCell >= 0 ) seedPlat = pw->cells[seedCell].plat;
+			}
+		}
 		for ( i = 0; i < pw->nSites; i++ ) {
 			const platCell *c = &pw->cells[pw->sites[i].cell];
-			float d = hypotf( c->x - pw->routeFrom[0], c->y - pw->routeFrom[1] );
+			float d;
+			if ( seedPlat >= 0 && c->plat != seedPlat ) continue;
+			d = hypotf( c->x - pw->routeFrom[0], c->y - pw->routeFrom[1] );
 			if ( d < bestD ) { bestD = d; best = i; }
+		}
+		if ( best < 0 ) {
+			/* no site on the platform (a sliver): fall back to nearest */
+			for ( i = 0; i < pw->nSites; i++ ) {
+				const platCell *c = &pw->cells[pw->sites[i].cell];
+				float d = hypotf( c->x - pw->routeFrom[0], c->y - pw->routeFrom[1] );
+				if ( d < bestD ) { bestD = d; best = i; }
+			}
 		}
 		if ( best >= 0 ) {
 			float rsp = pw->routeFromSpeed > 0.0f ? pw->routeFromSpeed : pw->prm.startSpeed;

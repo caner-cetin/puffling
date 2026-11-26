@@ -1150,6 +1150,8 @@ int platChain( platWorld *pw, const platChainCfg *cfg, const char *planOut, cons
 		pw->routeFrom[0] = entry.ps.origin[0];
 		pw->routeFrom[1] = entry.ps.origin[1];
 		pw->routeFromSpeed = simXY( &entry.ps );
+		pw->routeFromZ = entry.ps.origin[2];
+		pw->hasRouteFromZ = 1;
 		pw->hasRouteFromHeading = pw->routeFromSpeed > 1.0f;
 		pw->routeFromHeading = ( float )( atan2f( entry.ps.velocity[1], entry.ps.velocity[0] ) * 180.0 / M_PI );
 	} else if ( cfg->windupTicks > 0 ) {
