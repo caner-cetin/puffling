@@ -227,8 +227,19 @@ static int chainBuildSwept( chain *c ) {
 				x = c->seedPos[0]; y = c->seedPos[1]; z = c->seedPos[2]; plat = start;
 			} else {
 				const platEdge *ed = &pw->edges[ids[k]];
-				/* the launch point first, then the landing */
+				/* the launch point first, then the landing, but keep the
+				 * previous waypoint's lane: the quickest flight's site may
+				 * sit on the platform's far edge, and a diagonal hop to it
+				 * dies before the flight */
 				x = ed->launch[0]; y = ed->launch[1]; z = ed->launch[2]; plat = ed->from;
+				if (nw > 0) {
+					x = wp[nw - 1].x; y = wp[nw - 1].y;
+					if (x < ed->lmins[0]) x = ed->lmins[0];
+					else if (x > ed->lmaxs[0]) x = ed->lmaxs[0];
+					if (y < ed->lmins[1]) y = ed->lmins[1];
+					else if (y > ed->lmaxs[1]) y = ed->lmaxs[1];
+					z = ed->launch[2];
+				}
 				if ( nw == 0 || !wpSame( &wp[nw - 1], &( chainWp ){ .x = x, .y = y, .z = z } ) || wp[nw - 1].plat != plat ) {
 					if ( nw == cap ) { cap = cap ? cap * 2 : 64; wp = realloc( wp, ( size_t )cap * sizeof( *wp ) ); }
 					memset( &wp[nw], 0, sizeof( wp[nw] ) );
