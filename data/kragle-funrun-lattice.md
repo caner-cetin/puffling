@@ -467,3 +467,16 @@ including the added round-trip float serialization test. Prefix arc
 outputs preserve the complete replay state and float commands. The
 policy CSV reports the actual double count. Physics and compare tolerance
 were not changed.
+
+## Beyond 42: current frontier
+
+The run now continues from 42 through 44, old 61, old 79, old 83, old 90 and
+old 80, each step an engine-gated plan at 0.02 tolerance. The next failing
+gap is old 80's south lip to platform 77: **1770 ups** are needed there and
+the engine-clear route carries **750**, a **1020-ups** shortfall. Every
+short flight at that gap falls into a net that teleports to
+(-4192 928 3176) and lands on old 90.
+
+Full measurements, plan paths, gate directories and the two source fixes
+(post-teleport absolute headings, lattice walk-edge replay budget) are in
+`data/kragle-after42.md`.

@@ -1261,7 +1261,8 @@ int runLattice( const simWorld *w, const char *ruler, const latticeCfg *cfg, pla
 							for ( hc = 0; hc < ( int )chainHops[k] && !q.finished && !q.dead; hc++ ) {
 								tookOff = 0;
 								hopGraphRollMode( w, refs, arc, refCount, cfg->look, &q, off,
-									chainSide[k], chainJump[k], tickCap, NULL, &tookOff );
+									chainSide[k], chainJump[k],
+									chainJump[k] == HOP_JUMP_WALK ? cfg->walkHop : tickCap, NULL, &tookOff );
 								slams += hopGraphSlamCount();
 								loss += hopGraphSlamLoss();
 							}
@@ -1282,7 +1283,8 @@ int runLattice( const simWorld *w, const char *ruler, const latticeCfg *cfg, pla
 					for ( hc = 0; hc < ( int )chainHops[i] && !prefix.finished && !prefix.dead; hc++ ) {
 						tookOff = 0;
 						hopGraphRollMode( w, refs, arc, refCount, cfg->look, &prefix, chosenOff[i],
-							chainSide[i], chainJump[i], tickCap, NULL, &tookOff );
+							chainSide[i], chainJump[i],
+							chainJump[i] == HOP_JUMP_WALK ? cfg->walkHop : tickCap, NULL, &tookOff );
 						prefixSlams += hopGraphSlamCount();
 						prefixLoss += hopGraphSlamLoss();
 					}
@@ -1294,7 +1296,8 @@ int runLattice( const simWorld *w, const char *ruler, const latticeCfg *cfg, pla
 			for ( hc = 0; hc < ( int )chainHops[i] && !p.finished; hc++ ) {
 				tookOff = 0;
 				hopGraphRollMode( w, refs, arc, refCount, cfg->look, &p, chosenOff[i],
-					chainSide[i], chainJump[i], tickCap, out, &tookOff );
+					chainSide[i], chainJump[i],
+					chainJump[i] == HOP_JUMP_WALK ? cfg->walkHop : tickCap, out, &tookOff );
 				planSlams += hopGraphSlamCount();
 				planLoss += hopGraphSlamLoss();
 			}
