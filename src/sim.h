@@ -86,8 +86,8 @@ typedef struct {
 	int nHurts;
 	simMover movers[8];
 	int nMovers;
-	vec3_t rlOrigin;           /* weapon_rocketlauncher pickup, if any */
-	qboolean hasRLSpawn;
+	vec3_t rlOrigins[8];       /* weapon_rocketlauncher pickups; kragle has three */
+	int nRL;
 	vec3_t enviroOrigin;      /* item_enviro pickup, if any */
 	qboolean hasEnviroSpawn;
 	vec3_t hasteOrigins[8];   /* item_haste pickups (cpm_1 has four) */
@@ -127,6 +127,7 @@ typedef struct {
 	qboolean hasRL, hasEnviro;
 	qboolean hasHaste;      /* item_haste taken: ps.speed 416 from the next command */
 	qboolean rocketInFlight;
+	qboolean rocketPrestep;   /* the next move is fire_rocket's 50 ms prestep */
 	vec3_t rocketPos, rocketVel;
 } simPlayer;
 

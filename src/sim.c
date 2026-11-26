@@ -500,9 +500,9 @@ void simLoadWorld( simWorld *w, const char *bspPath ) {
 	{
 		int i;
 		for ( i = 0; i < count; i++ ) {
-			if ( !strcmp( ents[i].classname, "weapon_rocketlauncher" ) ) {
-				simItemOrigin( &ents[i], w->rlOrigin );
-				w->hasRLSpawn = qtrue;
+			if ( !strcmp( ents[i].classname, "weapon_rocketlauncher" ) && w->nRL < 8 ) {
+				simItemOrigin( &ents[i], w->rlOrigins[w->nRL] );
+				w->nRL++;
 			} else if ( !strcmp( ents[i].classname, "item_enviro" ) ) {
 				simItemOrigin( &ents[i], w->enviroOrigin );
 				w->hasEnviroSpawn = qtrue;
@@ -512,8 +512,8 @@ void simLoadWorld( simWorld *w, const char *bspPath ) {
 			}
 		}
 		if ( getenv( "PUFFLING_VERBOSE" ) ) {
-			if ( w->hasRLSpawn )
-				Com_Printf( "item: rocket launcher at %.0f %.0f %.0f\n", (double)(w->rlOrigin[0]), (double)(w->rlOrigin[1]), (double)(w->rlOrigin[2]) );
+			for ( i = 0; i < w->nRL; i++ )
+				Com_Printf( "item: rocket launcher at %.0f %.0f %.0f\n", (double)(w->rlOrigins[i][0]), (double)(w->rlOrigins[i][1]), (double)(w->rlOrigins[i][2]) );
 			if ( w->hasEnviroSpawn )
 				Com_Printf( "item: envirosuit at %.0f %.0f %.0f\n", (double)(w->enviroOrigin[0]), (double)(w->enviroOrigin[1]), (double)(w->enviroOrigin[2]) );
 			for ( i = 0; i < w->nHaste; i++ )
@@ -731,12 +731,16 @@ void simStep( const simWorld *w, simPlayer *p, const simCmd *cmd ) {
 	 * x -50..+44 and y, z -36..+36 of the item's resting origin. The
 	 * rocket launcher is the marathon's post-teleporter weapon; the
 	 * envirosuit stops the splash damage but not the knockback. */
-	if ( w->hasRLSpawn && !p->hasRL && simTouchesItem( p->ps.origin, w->rlOrigin ) ) {
-		p->hasRL = qtrue;
-		/* the game gives the weapon and its ammo; PM_Weapon's change
-		 * check needs the STAT_WEAPONS bit before it will switch */
-		p->ps.stats[STAT_WEAPONS] |= ( 1 << WP_ROCKET_LAUNCHER );
-		p->ps.ammo[WP_ROCKET_LAUNCHER] = 1;   /* the map's count */
+	if ( !p->hasRL ) {
+		for ( i = 0; i < w->nRL; i++ ) {
+			if ( !simTouchesItem( p->ps.origin, w->rlOrigins[i] ) ) continue;
+			p->hasRL = qtrue;
+			/* the game gives the weapon and its ammo; PM_Weapon's change
+			 * check needs the STAT_WEAPONS bit before it will switch */
+			p->ps.stats[STAT_WEAPONS] |= ( 1 << WP_ROCKET_LAUNCHER );
+			p->ps.ammo[WP_ROCKET_LAUNCHER] = 1;   /* the map's count */
+			break;
+		}
 	}
 	if ( w->hasEnviroSpawn && !p->hasEnviro && simTouchesItem( p->ps.origin, w->enviroOrigin ) )
 		p->hasEnviro = qtrue;
@@ -749,8 +753,12 @@ void simStep( const simWorld *w, simPlayer *p, const simCmd *cmd ) {
 
 	/* fire: PM_Weapon emits EV_FIRE_WEAPON on the tick the selected
 	 * weapon is ready, including the drop/raise delay of a weapon
-	 * change. The rocket leaves the eye in the view direction, speed
-	 * 900, no gravity (fire_rocket: TR_LINEAR). */
+	 * change. The rocket leaves the eye in the view direction at 900
+	 * ups (fire_rocket), and its trajectory starts MISSILE_PRESTEP_TIME
+	 * (50 ms) along that path, so the first trace is from the eye to
+	 * 45 units ahead. Without the prestep the sim's rocket took eight
+	 * moves to reach a floor 52 units below, and the kragle 77 jump's
+	 * boost landed two moves later than the engine's per-command trace. */
 	{
 		qboolean fired = qfalse;
 		for ( i = preEventSeq; i < p->ps.eventSequence; i++ )
@@ -760,8 +768,9 @@ void simStep( const simWorld *w, simPlayer *p, const simCmd *cmd ) {
 		AngleVectors( p->ps.viewangles, forward, NULL, NULL );
 		VectorCopy( p->ps.origin, p->rocketPos );
 		p->rocketPos[2] += 26.0f;   /* eye height */
-		VectorScale( forward, 1000.0f, p->rocketVel );   /* the DeFRaG QVM's rocket speed */
+		VectorScale( forward, 900.0f, p->rocketVel );   /* fire_rocket's 900 */
 		p->rocketInFlight = qtrue;
+		p->rocketPrestep = qtrue;
 		if ( getenv( "PUFFLING_TRACE_ROCKET" ) )
 			printf( "rocket: fire step %d weapon %d origin %.2f %.2f %.2f vel %.1f %.1f %.1f viewheight %d\n",
 				p->steps, p->ps.weapon, (double)(p->rocketPos[0]), (double)(p->rocketPos[1]), (double)(p->rocketPos[2]),
@@ -781,7 +790,15 @@ void simStep( const simWorld *w, simPlayer *p, const simCmd *cmd ) {
 		vec3_t old, new;
 		trace_t tr;
 		VectorCopy( p->rocketPos, old );
-		VectorMA( p->rocketPos, 0.008f, p->rocketVel, new );
+		if ( p->rocketPrestep ) {
+			/* fire_rocket sets trTime = level.time - 50 ms, so the
+			 * missile's first evaluated position is 45 units along
+			 * the path; the engine traces the eye to that point. */
+			VectorMA( p->rocketPos, 0.05f, p->rocketVel, new );
+			p->rocketPrestep = qfalse;
+		} else {
+			VectorMA( p->rocketPos, 0.008f, p->rocketVel, new );
+		}
 		simTraceBox( &tr, old, new, vec3_origin, vec3_origin, MASK_PLAYERSOLID );
 		if ( tr.fraction < 1.0f ) {
 			vec3_t dir, kvel, v;
