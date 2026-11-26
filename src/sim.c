@@ -308,8 +308,8 @@ static void simFindTriggers( simWorld *w, const simEnt *ents, int count ) {
  * TeleportPlayer (g_misc.c): origin := dest, +1 in z; velocity :=
  * AngleVectors(angles) * 400 ("spit the player out"); pm_time 160 with
  * PMF_TIME_KNOCKBACK; delta_angles := SHORT(angles) - the command's
- * angles, which is how SetClientViewAngle keeps the plan's later yaw
- * rows meaningful after the snap.
+ * angles, as in SetClientViewAngle. Later absolute TAS headings cancel
+ * this delta in short space before pmove reconstructs the view.
  *
  * trigger_push: velocity := the brush's origin2, computed once at spawn
  * by AimAtTarget from the trigger's bounds center to the target_position:
@@ -677,9 +677,11 @@ void simStep( const simWorld *w, simPlayer *p, const simCmd *cmd ) {
 	memset( &pm, 0, sizeof( pm ) );
 	pm.ps = &p->ps;
 	pm.cmd.serverTime = p->ps.commandTime + simStepMs;
-	pm.cmd.angles[PITCH] = ANGLE2SHORT( cmd->pitch );
-	pm.cmd.angles[YAW] = ANGLE2SHORT( cmd->yaw );
-	pm.cmd.angles[ROLL] = 0;
+	/* TAS rows specify absolute view angles. Match cl_tas's short-space
+	 * compensation so a teleporter's delta does not rotate later inputs. */
+	pm.cmd.angles[PITCH] = ANGLE2SHORT( cmd->pitch ) - p->ps.delta_angles[PITCH];
+	pm.cmd.angles[YAW] = ANGLE2SHORT( cmd->yaw ) - p->ps.delta_angles[YAW];
+	pm.cmd.angles[ROLL] = -p->ps.delta_angles[ROLL];
 	pm.cmd.forwardmove = ( signed char )cmd->forward;
 	pm.cmd.rightmove = ( signed char )cmd->right;
 	pm.cmd.upmove = ( signed char )cmd->up;
@@ -855,8 +857,8 @@ void simStep( const simWorld *w, simPlayer *p, const simCmd *cmd ) {
 			p->ps.pm_time = 160;
 			p->ps.pm_flags |= PMF_TIME_KNOCKBACK;
 			p->ps.eFlags ^= EF_TELEPORT_BIT;
-			/* SetClientViewAngle: the delta makes the plan's later yaw
-			 * rows land as commanded, viewed from the snapped angles */
+			/* SetClientViewAngle records the teleport snap. simStep cancels
+			 * this offset when encoding the next absolute TAS heading. */
 			for ( i = 0; i < 3; i++ )
 				p->ps.delta_angles[i] = ANGLE2SHORT( t->angles[i] ) - pm.cmd.angles[i];
 			VectorCopy( t->angles, p->ps.viewangles );

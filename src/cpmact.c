@@ -2,12 +2,10 @@
 #include "cpmact.h"
 #include <math.h>
 
-/* The pmove quantizes the command yaw to a 16-bit angle and adds the
- * player's delta_angles before building the view vectors. The analytic
- * laws work in float degrees and must use the same view the pmove will. */
-static float cpmActViewYaw( const playerState_t *ps, float yaw ) {
-	int s = ANGLE2SHORT( yaw );
-	return (float)(SHORT2ANGLE( ( s + ps->delta_angles[YAW] ) & 65535 ));
+/* TAS rows specify absolute view angles. The simulator and cl_tas cancel
+ * delta_angles in short space before pmove adds them back. */
+static float cpmActViewYaw( float yaw ) {
+	return (float)(SHORT2ANGLE( ANGLE2SHORT( yaw ) ));
 }
 
 float cpmActStrafePush( int stepMs ) {
@@ -49,7 +47,7 @@ float cpmActStrafeYawToward( int side, const float dv[2], float fallbackYaw ) {
 }
 
 float cpmActStrafeProjection( const playerState_t *ps, int side, float yaw ) {
-	float view = cpmActViewYaw( ps, yaw ) * ( float ) M_PI / 180.0f;
+	float view = cpmActViewYaw( yaw ) * ( float ) M_PI / 180.0f;
 	float wx = (float)(-side) * sinf( view );
 	float wy = (float)(side) * cosf( view );
 	return ps->velocity[0] * wx + ps->velocity[1] * wy;
@@ -57,7 +55,7 @@ float cpmActStrafeProjection( const playerState_t *ps, int side, float yaw ) {
 
 void cpmActStrafeVelocity( const playerState_t *ps, int side, float yaw,
 	float *vx, float *vy ) {
-	float view = cpmActViewYaw( ps, yaw ) * ( float ) M_PI / 180.0f;
+	float view = cpmActViewYaw( yaw ) * ( float ) M_PI / 180.0f;
 	/* rightmove = -side*127; right = (sin view, -cos view) */
 	float wx = (float)(-side) * sinf( view );
 	float wy = (float)(side) * cosf( view );
@@ -100,7 +98,7 @@ float cpmActDiagonalYaw( const playerState_t *ps, int side, int upKey,
 
 void cpmActDiagonalVelocity( const playerState_t *ps, int side, int upKey,
 	float yaw, float *vx, float *vy ) {
-	float view = cpmActViewYaw( ps, yaw ) * ( float ) M_PI / 180.0f;
+	float view = cpmActViewYaw( yaw ) * ( float ) M_PI / 180.0f;
 	float fm = 127.0f, rm = (float)(-side) * 127.0f, up = upKey ? 127.0f : 0.0f;
 	float total = sqrtf( fm * fm + rm * rm + up * up );
 	float maxv = fabsf( fm ) > fabsf( rm ) ? fabsf( fm ) : fabsf( rm );
@@ -131,7 +129,7 @@ float cpmActAirControlYaw( const playerState_t *ps, float targetHeading,
 	float *turnOut ) {
 	float vx = ps->velocity[0], vy = ps->velocity[1];
 	float spd = sqrtf( vx * vx + vy * vy );
-	float view = cpmActViewYaw( ps, targetHeading );
+	float view = cpmActViewYaw( targetHeading );
 	float wx = cosf( view * ( float ) M_PI / 180.0f );
 	float wy = sinf( view * ( float ) M_PI / 180.0f );
 	float heading = spd > 1.0f ? atan2f( vy, vx ) : view * ( float ) M_PI / 180.0f;
