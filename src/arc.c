@@ -7,6 +7,9 @@
  *                    [--box x0 x1 y0 y1 z0 z1]
  *   puffling arc <bsp> --from ... --yaw Y --min V --max V --step V
  *                    [--jump-ticks N] [--ticks T]
+ *   puffling arc <bsp> --prefix plan.tas --prefix-ticks N --yaw Y
+ *                    [--policies --jump-ticks N --jump2-ticks N]
+ *                    [--require-double] [--csv F] [--out full-plan.tas]
  *
  * --from is the player origin, the point 24.125 units above the floor, the
  * same convention as nav's launch sites. --jump1 and --jump2 are tick
@@ -15,6 +18,12 @@
  * the 400 ms window. The sweep reports the slowest entry speed whose best
  * policy lands in --box, which is the requirement the route has to pay.
  *
+ * --prefix replays N input commands, excluding spawn settling, and keeps
+ * velocity, haste, held jump and timers. --policies enumerates jump ticks
+ * and air controls at that real state and maximizes grounded landing speed
+ * inside --box. --require-double accepts only a fired CPM double, not an
+ * air press. Prefix outputs include the prefix and serialize floats exactly.
+ *
  * The flight runs 600 ticks (4.8 s) by default. The old launch tool cut
  * off at 160 ticks (1.28 s), which is shorter than a 1,000-ups ramp jump
  * and made every long launch read as "no landing". */
@@ -22,6 +31,7 @@
 #include "cpm.h"
 #include "plan.h"
 #include "beamlogic.h"
+#include "verify.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -34,6 +44,8 @@ typedef struct {
 	int valid;
 	int tick;
 	float x, y, z, speed, vz;
+	int jumpTime;
+	int doubles;
 } arcPoint;
 
 typedef struct {
@@ -85,19 +97,22 @@ static int arcOnBox( const arcBox *b, const arcPoint *p ) {
 }
 
 /* Fly one policy. Returns the landing tick, or -1. */
-static int arcFlight( const simWorld *w, const float *from, float yaw, float yawRate, float speed,
+static int arcFlight( const simWorld *w, const simPlayer *initial, const float *from, float yaw, float yawRate, float speed,
 	int jump1, int jump2, int air, int ticks, int trace, int strafe, int bounce,
 	int fireTick, int standTicks, const arcBox *box, plan *rec, arcPoint *takeoff, arcPoint *landing, float *peakZ, float *maxSpeed ) {
 	simPlayer p;
 	simCmd cmd;
 	float rad = yaw * ( float )M_PI / 180.0f;
-	int k, leftGround = 0, alt = 1;
-	simPlacePlayer( w, &p, from, yaw );
-	p.ps.groundEntityNum = ENTITYNUM_WORLD;
-	p.ps.velocity[0] = cosf( rad ) * speed;
-	p.ps.velocity[1] = sinf( rad ) * speed;
-	p.ps.velocity[2] = 0.0f;
-	p.ps.stats[SIM_STAT_JUMPTIME] = 0;
+	int k, leftGround = 0, alt = 1, doubles = 0;
+	if ( initial ) p = *initial;
+	else {
+		simPlacePlayer( w, &p, from, yaw );
+		p.ps.groundEntityNum = ENTITYNUM_WORLD;
+		p.ps.velocity[0] = cosf( rad ) * speed;
+		p.ps.velocity[1] = sinf( rad ) * speed;
+		p.ps.velocity[2] = 0.0f;
+		p.ps.stats[SIM_STAT_JUMPTIME] = 0;
+	}
 	memset( takeoff, 0, sizeof( *takeoff ) );
 	memset( landing, 0, sizeof( *landing ) );
 	*peakZ = p.ps.origin[2];
@@ -130,8 +145,10 @@ static int arcFlight( const simWorld *w, const float *from, float yaw, float yaw
 			}
 		}
 		if ( rec ) planPushW( rec, 1, cmd.forward, cmd.right, cmd.up, cmd.yaw, cmd.pitch, cmd.attack, cmd.weapon );
+		int jumpTime = p.ps.stats[SIM_STAT_JUMPTIME];
 		simStep( w, &p, &cmd );
-		if ( p.dead ) return -1;
+		if ( p.dead || p.finished ) return -1;
+		if ( cmd.up >= 10 && p.ps.stats[SIM_STAT_JUMPTIME] == 400 && jumpTime > simStepMs ) doubles++;
 		if ( p.ps.origin[2] > *peakZ ) *peakZ = p.ps.origin[2];
 		float sp = hypotf( p.ps.velocity[0], p.ps.velocity[1] );
 		if ( sp > *maxSpeed ) *maxSpeed = sp;
@@ -158,6 +175,8 @@ static int arcFlight( const simWorld *w, const float *from, float yaw, float yaw
 			landing->z = p.ps.origin[2];
 			landing->speed = sp;
 			landing->vz = p.ps.velocity[2];
+			landing->jumpTime = p.ps.stats[SIM_STAT_JUMPTIME];
+			landing->doubles = doubles;
 			if ( box && arcOnBox( box, landing ) ) return k;
 			if ( !bounce ) return k;
 			/* a bounce keeps rolling: the next takeoff overwrites the
@@ -180,6 +199,97 @@ static void arcPolicyName( char *buf, size_t n, int jump1, int jump2, int air ) 
 		snprintf( buf, n, "jump %d then %d, air %s", jump1, jump2, arcAirNames[air] );
 }
 
+/* Replay rather than reconstructing a CSV state: haste, held jump, landing
+ * flags and the double window all affect the next command. Expand prefix
+ * commands before recording, including a partially consumed ramp. */
+static int arcPrefix( const simWorld *w, const char *path, int ticks,
+	simPlayer *p, plan *rec ) {
+	plan pl = planParse( path );
+	int n = 0;
+	if ( !pl.count || ticks < 0 ) { planFree( &pl ); return 0; }
+	simPlanInitPlayer( w, &pl, p );
+	for ( int i = 0; i < pl.count && n < ticks; i++ ) {
+		for ( int t = 0; t < pl.rows[i].ticks && n < ticks; t++, n++ ) {
+			simCmd cmd;
+			planRowCmd( &pl.rows[i], t, &cmd );
+			simStep( w, p, &cmd );
+			if ( rec ) planPushW( rec, 1, cmd.forward, cmd.right, cmd.up,
+				cmd.yaw, cmd.pitch, cmd.attack, cmd.weapon );
+			if ( p->dead || p->finished ) { planFree( &pl ); return 0; }
+		}
+	}
+	if ( rec ) {
+		rec->hasSpawnOverride = pl.hasSpawnOverride;
+		VectorCopy( pl.spawnOrigin, rec->spawnOrigin );
+		rec->spawnYaw = pl.spawnYaw;
+		VectorCopy( pl.spawnVelocity, rec->spawnVelocity );
+		rec->spawnHaste = pl.spawnHaste;
+		rec->spawnJumpTime = pl.spawnJumpTime;
+		rec->spawnFlags = pl.spawnFlags;
+		rec->spawnPmTime = pl.spawnPmTime;
+		rec->spawnGround = pl.spawnGround;
+		rec->spawnStarted = pl.spawnStarted;
+		rec->spawnStartStep = pl.spawnStartStep;
+		rec->spawnSteps = pl.spawnSteps;
+	}
+	planFree( &pl );
+	return n == ticks && simGrounded( &p->ps );
+}
+
+/* Enumerate policies at the replayed entry velocity, never a speed ladder.
+ * The box is a grounded handover, not an airborne crossing. */
+static int arcPolicies( const simWorld *w, const simPlayer *initial,
+	const float *from, float yaw, int jumpTicks, int jump2Ticks, int jump2,
+	int ticks, int strafe, int bounce, int requireDouble, const arcBox *box, const char *csvPath,
+	const char *prefixPath, int prefixTicks, const char *outPath ) {
+	float bestSpeed = -1.0f;
+	int bestJ = 0, bestJ2 = -1, bestAir = 0, count = 0, hits = 0;
+	arcPoint bestLanding = { 0 };
+	FILE *csv = csvPath ? fopen( csvPath, "w" ) : NULL;
+	if ( csvPath && !csv ) { perror( csvPath ); return 2; }
+	if ( csv ) fprintf( csv, "jump1,jump2,air,landed,tick,x,y,z,speed,vz,jumptime,onbox,doubles\n" );
+	for ( int j = 0; j < jumpTicks; j++ )
+	for ( int j2 = jump2Ticks > 0 ? j + 1 : jump2;
+		j2 <= ( jump2Ticks > 0 ? j + jump2Ticks : jump2 ); j2++ )
+	for ( int a = 0; a < ( strafe ? 1 : 5 ); a++ ) {
+		arcPoint takeoff, landing;
+		float peak, maxSpeed;
+		int landed = arcFlight( w, initial, from, yaw, 0, simXY( &initial->ps ),
+			j, j2, a, ticks, 0, strafe, bounce, -1, 0, box, NULL,
+			&takeoff, &landing, &peak, &maxSpeed );
+		int hit = landed >= 0 && arcOnBox( box, &landing ) && ( !requireDouble || landing.doubles > 0 );
+		count++;
+		if ( csv ) fprintf( csv, "%d,%d,%d,%d,%d,%.5f,%.5f,%.5f,%.5f,%.5f,%d,%d,%d\n",
+			j, j2, a, landed >= 0, landing.tick, (double)landing.x, (double)landing.y,
+			(double)landing.z, (double)landing.speed, (double)landing.vz, landing.jumpTime, hit, landing.doubles );
+		if ( !hit ) continue;
+		hits++;
+		if ( landing.speed > bestSpeed ) {
+			bestSpeed = landing.speed; bestJ = j; bestJ2 = j2; bestAir = a;
+			bestLanding = landing;
+		}
+	}
+	if ( csv ) fclose( csv );
+	printf( "arc: policies %d, on box %d\n", count, hits );
+	if ( !hits ) return 1;
+	printf( "arc: best jump %d then %d air %d, lands tick %d at %.5f %.5f %.5f speed %.5f vz %.5f jt %d doubles %d\n",
+		bestJ, bestJ2, bestAir, bestLanding.tick, (double)bestLanding.x,
+		(double)bestLanding.y, (double)bestLanding.z, (double)bestSpeed,
+		(double)bestLanding.vz, bestLanding.jumpTime, bestLanding.doubles );
+	if ( outPath ) {
+		plan rec = { 0 };
+		simPlayer p;
+		arcPoint takeoff, landing;
+		float peak, maxSpeed;
+		if ( !arcPrefix( w, prefixPath, prefixTicks, &p, &rec ) ) { planFree( &rec ); return 2; }
+		arcFlight( w, initial, from, yaw, 0, simXY( &initial->ps ), bestJ, bestJ2,
+			bestAir, ticks, 0, strafe, bounce, -1, 0, box, &rec,
+			&takeoff, &landing, &peak, &maxSpeed );
+		planWriteExact( &rec, outPath );
+		planFree( &rec );
+	}
+	return 0;
+}
 int arcMain( const simWorld *w, int argc, char **argv ) {
 	float from[3] = { 0 }, yaw = 0.0f, speed = 0.0f;
 	float vmin = 0.0f, vmax = 0.0f, vstep = 25.0f;
@@ -191,14 +301,19 @@ int arcMain( const simWorld *w, int argc, char **argv ) {
 	int haveFrom = 0, sweep = 0, trace = 0, strafe = 0, bounce = 0, i;
 	int jump2Ticks = 0;
 	arcBox box;
+	const char *prefixPath = NULL, *csvPath = NULL;
+	int prefixTicks = -1, policies = 0, entryOverride = 0, requireDouble = 0;
+	simPlayer initial;
+	const simPlayer *entry = NULL;
 	memset( &box, 0, sizeof( box ) );
 
 	for ( i = 3; i < argc; i++ ) {
 		if ( !strcmp( argv[i], "--from" ) && i + 3 < argc ) {
+			entryOverride = 1;
 			from[0] = (float)(atof( argv[i + 1] )); from[1] = (float)(atof( argv[i + 2] )); from[2] = (float)(atof( argv[i + 3] ));
 			i += 3; haveFrom = 1;
 		} else if ( !strcmp( argv[i], "--yaw" ) && i + 1 < argc ) yaw = (float)(atof( argv[++i] ));
-		else if ( !strcmp( argv[i], "--speed" ) && i + 1 < argc ) speed = (float)(atof( argv[++i] ));
+		else if ( !strcmp( argv[i], "--speed" ) && i + 1 < argc ) { speed = (float)(atof( argv[++i] )); entryOverride = 1; }
 		else if ( !strcmp( argv[i], "--min" ) && i + 1 < argc ) { vmin = (float)(atof( argv[++i] )); sweep = 1; }
 		else if ( !strcmp( argv[i], "--max" ) && i + 1 < argc ) vmax = (float)(atof( argv[++i] ));
 		else if ( !strcmp( argv[i], "--step" ) && i + 1 < argc ) vstep = (float)(atof( argv[++i] ));
@@ -211,6 +326,11 @@ int arcMain( const simWorld *w, int argc, char **argv ) {
 		else if ( !strcmp( argv[i], "--strafe" ) ) strafe = 1;
 		else if ( !strcmp( argv[i], "--bounce" ) ) bounce = 1;
 		else if ( !strcmp( argv[i], "--out" ) && i + 1 < argc ) outPath = argv[++i];
+		else if ( !strcmp( argv[i], "--prefix" ) && i + 1 < argc ) prefixPath = argv[++i];
+		else if ( !strcmp( argv[i], "--prefix-ticks" ) && i + 1 < argc ) prefixTicks = atoi( argv[++i] );
+		else if ( !strcmp( argv[i], "--policies" ) ) policies = 1;
+		else if ( !strcmp( argv[i], "--require-double" ) ) requireDouble = 1;
+		else if ( !strcmp( argv[i], "--csv" ) && i + 1 < argc ) csvPath = argv[++i];
 		else if ( !strcmp( argv[i], "--fire" ) && i + 1 < argc ) fireTick = atoi( argv[++i] );
 		else if ( !strcmp( argv[i], "--stand" ) && i + 1 < argc ) standTicks = atoi( argv[++i] );
 		else if ( !strcmp( argv[i], "--jump2-ticks" ) && i + 1 < argc ) jump2Ticks = atoi( argv[++i] );
@@ -229,6 +349,23 @@ int arcMain( const simWorld *w, int argc, char **argv ) {
 			return 2;
 		}
 	}
+	if ( prefixPath ) {
+		if ( entryOverride || sweep || !arcPrefix( w, prefixPath, prefixTicks, &initial, NULL ) ) {
+			fprintf( stderr, "arc: prefix needs an alive grounded cut and no --from/--speed/speed sweep\n" );
+			return 2;
+		}
+		entry = &initial;
+		VectorCopy( initial.ps.origin, from );
+		speed = simXY( &initial.ps );
+		haveFrom = 1;
+		printf( "arc: prefix %d ticks at %.5f %.5f %.5f velocity %.5f %.5f %.5f speed %.5f jt %d\n",
+			prefixTicks, (double)from[0], (double)from[1], (double)from[2],
+			(double)initial.ps.velocity[0], (double)initial.ps.velocity[1],
+			(double)initial.ps.velocity[2], (double)speed, initial.ps.stats[SIM_STAT_JUMPTIME] );
+	} else if ( prefixTicks >= 0 || policies || csvPath ) {
+		fprintf( stderr, "arc: --prefix required for --prefix-ticks/--policies/--csv\n" );
+		return 2;
+	}
 	if ( !haveFrom ) {
 		fprintf( stderr, "arc needs --from x y z\n" );
 		return 2;
@@ -237,9 +374,18 @@ int arcMain( const simWorld *w, int argc, char **argv ) {
 		fprintf( stderr, "arc: bad air, ticks or jump-ticks\n" );
 		return 2;
 	}
+	if ( requireDouble && !policies ) {
+		fprintf( stderr, "arc: --require-double needs --policies\n" );
+		return 2;
+	}
 	printf( "arc: %s, cpm, %d ms, from %.1f %.1f %.1f yaw %.1f\n",
 		w->name, simStepMs, (double)(from[0]), (double)(from[1]), (double)(from[2]), (double)(yaw) );
 
+	if ( policies ) {
+		if ( !box.set || jump2Ticks < 0 ) return 2;
+		return arcPolicies( w, entry, from, yaw, jumpTicks, jump2Ticks, jump2,
+			tickCap, strafe, bounce, requireDouble, &box, csvPath, prefixPath, prefixTicks, outPath );
+	}
 	if ( !sweep ) {
 		arcPoint takeoff, landing;
 		float peak, maxSpeed;
@@ -250,7 +396,10 @@ int arcMain( const simWorld *w, int argc, char **argv ) {
 		arcPolicyName( name, sizeof( name ), jump1, jump2, air );
 		printf( "arc: %s\n", name );
 		memset( &rec, 0, sizeof( rec ) );
-		landed = arcFlight( w, from, yaw, yawRate, speed, jump1, jump2, air, tickCap, trace, strafe, bounce,
+		if ( prefixPath && outPath && !arcPrefix( w, prefixPath, prefixTicks, &initial, &rec ) ) {
+			planFree( &rec ); return 2;
+		}
+		landed = arcFlight( w, entry, from, yaw, yawRate, speed, jump1, jump2, air, tickCap, trace, strafe, bounce,
 			fireTick, standTicks, box.set ? &box : NULL, outPath ? &rec : NULL,
 			&takeoff, &landing, &peak, &maxSpeed );
 		if ( takeoff.valid )
@@ -269,7 +418,8 @@ int arcMain( const simWorld *w, int argc, char **argv ) {
 		if ( box.set && !arcOnBox( &box, &landing ) )
 			printf( "arc: miss by %.1f units\n", (double)(arcDist( &box, &landing )) );
 		if ( outPath ) {
-			planWrite( &rec, outPath );
+			if ( prefixPath ) planWriteExact( &rec, outPath );
+			else planWrite( &rec, outPath );
 			printf( "arc: wrote %s (%d rows)\n", outPath, rec.count );
 		}
 		planFree( &rec );
@@ -304,7 +454,7 @@ int arcMain( const simWorld *w, int argc, char **argv ) {
 		for ( int a = 0; a < 5 && !found; a++ ) {
 			arcPoint takeoff, landing;
 			float peak, maxSpeed;
-			int landed = arcFlight( w, from, yaw, rate, s, j, j2, a, tickCap, 0, strafe, bounce,
+			int landed = arcFlight( w, NULL, from, yaw, rate, s, j, j2, a, tickCap, 0, strafe, bounce,
 				fireTick, standTicks, box.set ? &box : NULL, NULL,
 				&takeoff, &landing, &peak, &maxSpeed );
 			if ( landed < 0 ) continue;

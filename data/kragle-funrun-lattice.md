@@ -346,3 +346,124 @@ The remaining lever is the launch: 1098 against about 1150 to 1170 for
 the 40-to-41 hop. The windup reaches 1214 on the flat but cannot carry it
 to the edge; the edge handover is 1025. That is a windup problem, not a
 new technique.
+
+
+## Last-hop carry: 40 to 41 to 42 reached
+
+Measured from `036e97c` on `kragle-arc`, CPM 8 ms, gravity 800,
+`df_promode 1`, rules key `df19125-cpm-8ms-v1`. All suffixes below were
+written by `puffling arc`, from replayed windup states.
+
+### Corridor measurement
+
+The first pass replayed 61 flat grounded cuts from x -7000..-6170 across
+seven existing plans. It enumerated first presses 0..45, headings
+-12/-6/0/6/12, five fixed air controls and analytic air-strafe: 84,180
+policies. The handover box was x -6230..-5824, y -9152..-8768,
+z 2470..2620. Follow-up launch sweeps used `--bounce`, second presses
+and `--require-double`.
+
+| source | flat cuts | best grounded handover speed | handover x y z |
+|---|---:|---:|---|
+| windup-to-lip | 4 | 1239.16 | -6057.675 -9097.188 2516.576 |
+| windup-hops | 2 | 1051.18 | -6193.890 -8977.900 2472.125 |
+| windup-flat-w1024 | 3 | 1007.69 | -6115.461 -9059.742 2491.197 |
+| windup-flat-w1536 | 46 | 1226.51 | -6062.724 -8814.396 2514.483 |
+| windup-flat-w512 | 2 | 1027.46 | -6203.055 -8807.170 2472.125 |
+| windup-w1024 | 2 | 1114.02 | -6060.608 -8784.481 2515.229 |
+| windup-opt-6194 | 2 | 1027.46 | -6203.055 -8807.170 2472.125 |
+
+These are maxima of this measured policy set, not global ceilings.
+The raw CSVs/logs are `build/plans/corridor-*`; the compact summary is
+`build/plans/kragle-last-hop-corridor-summary.sexp`.
+
+The fastest handover retains the first 482 commands of `windup-to-lip.tas`:
+row 481 is the recorded 1214.300-ups state, velocity (1205 -150 0).
+An immediate jump with analytic air-strafe toward yaw 6 contacts the ramp
+after 58 moves at (-6057.675 -9097.188 2516.576), velocity
+(1234 113 -78), **1239.163 ups**, grounded. The full prefix is
+`build/plans/corridor-windup-to-lip-481-y6-s-edge.tas`.
+
+The successful two-gap plan instead retains 451 commands of
+`windup-flat-w1536.tas`. Its row 450 is grounded at
+(-6649.677 -8917.228 2472.125), velocity (1203 157 0), **1213.202 ups**.
+Jump immediately, yaw 12, air forward. After 61 moves the ramp handover is
+**1226.511 ups**. Both handovers have expired old double windows.
+These are ramp contacts, not friction-heavy runs to the flat edge.
+
+### Grounded double and full replay
+
+From the selected ramp contact, press at tick 0, then tick 4, with yaw -2
+and analytic air-strafe. The trace at tick 0 is grounded, vz 485, jump
+timer 400. Tick 3 is grounded, vz 418, timer 376. The tick-4 press fires
+from `PM_WalkMove`: vz 782, timer 400, airborne. This is a real grounded
+double. Evidence: `build/plans/true-ramp-double-trace.log`.
+
+| grounded handover | plan commands | position x y z | velocity x y z | speed |
+|---|---:|---|---|---:|
+| windup to ramp | 512 | -6062.724 -8814.396 2514.483 | 1203 239 -96 | 1226.511 |
+| launch to 40 | 780 | -3831.118 -8871.234 2521.142 | 1192 -28 -159 | 1192.329 |
+| 40 to 41 | 890 | -2758.135 -8887.564 2468.166 | 1247 -10 -390 | 1247.040 |
+| 41 to 42 | 980 | -1848.032 -8962.483 2468.125 | 1287 -99 0 | 1290.802 |
+
+Landing on 40 just 7.118 units before its east edge avoids the old
+247-unit ground run. Jump immediately toward yaw 0 to reach 41. The
+extra tick-1 press does not fire a double. That flight lands 6.135 units
+before 41's east edge. Jump immediately toward yaw -6 to reach 42 near
+the lane centre.
+
+The complete plans are `build/plans/kragle-arc-windup.tas`,
+`build/plans/kragle-arc-leg1.tas`, `build/plans/kragle-arc-to41.tas` and
+`build/plans/kragle-arc-to42.tas`. Matching `.csv` files come from rollout.
+The final plan rolls **1180 moves, 9440 ms**, including the simulator's
+200-move settle, with `started 1 finished 0 dead 0`. This is a movement
+result through 42, not a finished course. No engine gate or rocket work
+was run.
+
+### Reproduction
+
+Prefix tick counts exclude the 200 settling moves. From this worktree:
+
+    p=./build/release/puffling
+    bsp=build/data/kragle-funrun.bsp
+    "$p" arc "$bsp" --prefix build/plans/windup-flat-w1536.tas \
+      --prefix-ticks 451 --yaw 12 --jump1 0 --air 1 \
+      --box -6230 -5824 -9152 -8768 2470 2620 \
+      --out build/plans/kragle-arc-windup.tas
+    "$p" arc "$bsp" --prefix build/plans/kragle-arc-windup.tas \
+      --prefix-ticks 512 --yaw -2 --jump1 0 --jump2 4 --bounce --strafe \
+      --box -4176 -3824 -9152 -8768 2515 2575 \
+      --out build/plans/kragle-arc-leg1.tas
+    "$p" arc "$bsp" --prefix build/plans/kragle-arc-leg1.tas \
+      --prefix-ticks 780 --yaw 0 --jump1 0 --jump2 1 --bounce --strafe \
+      --box -3008 -2752 -9152 -8768 2460 2480 \
+      --out build/plans/kragle-arc-to41.tas
+    "$p" arc "$bsp" --prefix build/plans/kragle-arc-to41.tas \
+      --prefix-ticks 890 --yaw -6 --jump1 0 --strafe \
+      --box -1920 -1536 -9152 -8768 2460 2480 \
+      --out build/plans/kragle-arc-to42.tas
+    "$p" rollout "$bsp" build/plans/kragle-arc-to42.tas \
+      --csv build/plans/kragle-arc-to42.csv
+
+The swept judge also lands both gaps from the selected 1192-ups launch:
+
+    script -q /dev/null ./build/release/puffling platforms \
+      build/data/kragle-funrun.bsp --chain build/plans/kragle-double-fast-chain.tas \
+      --chain-seed build/plans/kragle-arc-leg1.tas --chain-seed-ticks 980 \
+      --chain-sweep --chain-goal 42 --chain-partial 6 \
+      --chain-max-speed 1600 --chain-loud
+
+`build/plans/kragle-double-fast-chain.log` records its own accepted
+40-to-41 landing at (-2742 -9040 2468), **1305 ups**, and 41-to-42 at
+(-1791 -9152 2468), **1382 ups**. It returns `no complete chain`: the
+six-edge request neither finishes the course nor reaches six hops.
+Repeating with `--chain-partial 2` saves
+`build/plans/kragle-arc-judge-to42.tas`; rollout ends at
+(-1790.74 -9152.29 2468.12), **1381.60 ups**, alive on 42 after 1180 moves.
+The arc plan above is the lane-centred result.
+
+Build, `./build/release/puffling_tests` and `just tas-test` pass **17/17**,
+including the added round-trip float serialization test. Prefix arc
+outputs preserve the complete replay state and float commands. The
+policy CSV reports the actual double count. Physics and compare tolerance
+were not changed.

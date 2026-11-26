@@ -51,6 +51,8 @@ void planPushRamp( plan *p, int ticks,
 	float f0, float f1, float r0, float r1, float u0, float u1,
 	float yaw0, float yaw1, float pitch0, float pitch1 );
 void planWrite( const plan *p, const char *path );
+/* Nine significant digits preserve float commands and imported states. */
+void planWriteExact( const plan *p, const char *path );
 /* the k-th command of row r, k in [0, r->ticks) */
 void planRowCmd( const planRow *r, int k, simCmd *out );
 int planRoundMove( float v );

@@ -267,6 +267,7 @@ Run `puffling` with no arguments for the built-in usage list.
 | `ruler` | automatic ruler from the collision model |
 | `platforms` | floors as platforms, real pmove flights, a landing-chain route |
 | `launch` | the slowest speed at which a launch lands, swept over speed and yaw |
+| `arc` | jump schedules from a point or a replayed prefix, including grounded CPM doubles |
 | `ob` | overbounce band survey or one exact walk-off test |
 | `windup` | windup search before the start line |
 | `prestart` | windup beam to the start line |
@@ -283,6 +284,27 @@ Run `puffling` with no arguments for the built-in usage list.
 | `course` | a beam from the world start through a refs line |
 
 `tools/survey.sh` ranks a list of BSPs by the `envelope` summary.
+
+For a launch from an existing run, replay the prefix instead of reconstructing
+its speed and heading:
+
+    ./build/release/puffling arc build/data/kragle-funrun.bsp \
+      --prefix build/plans/kragle-arc-windup.tas --prefix-ticks 512 --yaw -2 \
+      --policies --jump-ticks 8 --jump2-ticks 12 --require-double \
+      --bounce --strafe --box -4176 -3824 -9152 -8768 2515 2575 \
+      --csv build/plans/launch-policies.csv --out build/plans/kragle-arc-leg1.tas
+
+Count `--prefix-ticks` in plan commands, excluding the simulator's 200-move
+spawn settle. The cut must be alive, unfinished and grounded. With
+`--policies`, enumerate first presses at ticks `0..jump-ticks-1` and second
+presses `1..jump2-ticks` after each first press. Without `--strafe`, enumerate
+the five fixed air controls. With it, use the analytic air-strafe. Select the
+fastest grounded landing inside `--box`, retaining the real velocity, haste,
+jump-held flag and timers. Use `--require-double` to require a fired grounded
+double within the CPM window. Read every policy's landing, window and double
+count in the CSV. The output includes the prefix and the selected continuation,
+with round-trip float precision. Use `--jump1` and `--jump2` without `--policies`
+to replay a selected schedule.
 
 The search and debug switches are environment variables, documented by the
 code that reads them. The common ones are `PUFFLING_VERBOSE`,

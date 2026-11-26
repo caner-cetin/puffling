@@ -1,13 +1,14 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-/* Plan rows as constructed data: the ramp interpolation, the input row
- * fields and the movement rounding. The file parser and writer are not
- * exercised. */
+/* Plan interpolation, command channels and replay-exact serialization. */
 #include "unity.h"
 
 #include "support.h"
 #include "plan.h"
 
 #include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
 
 static void testRampInterpolation( void ) {
 	planRow r;
@@ -141,7 +142,65 @@ static void testRowCommands( void ) {
 	TEST_ASSERT_EQUAL_INT( 127, planRoundMove( 127.0f ) );
 }
 
+static void testExactRoundTrip( void ) {
+	char path[] = "/tmp/puffling-plan-XXXXXX";
+	int fd = mkstemp( path );
+	plan p = { 0 }, q;
+	simCmd before, after;
+	TEST_ASSERT_TRUE( fd >= 0 );
+	close( fd );
+	p.hasSpawnOverride = qtrue;
+	VectorSet( p.spawnOrigin, 1.234567f, -2.345678f, 3.456789f );
+	VectorSet( p.spawnVelocity, 1234.5678f, -98.76543f, 0.0001234f );
+	p.spawnYaw = 0.00545f;
+	p.spawnHaste = qtrue;
+	p.spawnJumpTime = 376;
+	p.spawnFlags = 32;
+	p.spawnPmTime = 250;
+	p.spawnGround = 1;
+	p.spawnStarted = 1;
+	p.spawnStartStep = 344;
+	p.spawnSteps = 740;
+	/* Four-decimal output would cross the first ANGLE2SHORT boundary. */
+	planPushW( &p, 1, 127, -127, 127, 0.00545f, -0.00545f, 1, 5 );
+	planPushRamp( &p, 9, 0, 127, 127, -127, 0, 127,
+		0.00545f, 0.1234567f, -0.00545f, -0.1234567f );
+	planWriteExact( &p, path );
+	q = planParse( path );
+	unlink( path );
+	TEST_ASSERT_EQUAL_INT( p.count, q.count );
+	for ( int i = 0; i < 3; i++ ) {
+		TEST_ASSERT_EQUAL_FLOAT( p.spawnOrigin[i], q.spawnOrigin[i] );
+		TEST_ASSERT_EQUAL_FLOAT( p.spawnVelocity[i], q.spawnVelocity[i] );
+	}
+	TEST_ASSERT_EQUAL_FLOAT( p.spawnYaw, q.spawnYaw );
+	TEST_ASSERT_EQUAL_INT( p.spawnHaste, q.spawnHaste );
+	TEST_ASSERT_EQUAL_INT( p.spawnJumpTime, q.spawnJumpTime );
+	TEST_ASSERT_EQUAL_INT( p.spawnFlags, q.spawnFlags );
+	TEST_ASSERT_EQUAL_INT( p.spawnPmTime, q.spawnPmTime );
+	TEST_ASSERT_EQUAL_INT( p.spawnGround, q.spawnGround );
+	TEST_ASSERT_EQUAL_INT( p.spawnStarted, q.spawnStarted );
+	TEST_ASSERT_EQUAL_INT( p.spawnStartStep, q.spawnStartStep );
+	TEST_ASSERT_EQUAL_INT( p.spawnSteps, q.spawnSteps );
+	for ( int i = 0; i < p.count; i++ ) {
+		for ( int k = 0; k < p.rows[i].ticks; k++ ) {
+			planRowCmd( &p.rows[i], k, &before );
+			planRowCmd( &q.rows[i], k, &after );
+			TEST_ASSERT_EQUAL_FLOAT( before.yaw, after.yaw );
+			TEST_ASSERT_EQUAL_FLOAT( before.pitch, after.pitch );
+			TEST_ASSERT_EQUAL_INT( ANGLE2SHORT( before.yaw ), ANGLE2SHORT( after.yaw ) );
+			TEST_ASSERT_EQUAL_INT( before.forward, after.forward );
+			TEST_ASSERT_EQUAL_INT( before.right, after.right );
+			TEST_ASSERT_EQUAL_INT( before.up, after.up );
+			TEST_ASSERT_EQUAL_INT( before.attack, after.attack );
+			TEST_ASSERT_EQUAL_INT( before.weapon, after.weapon );
+		}
+	}
+	planFree( &p );
+	planFree( &q );
+}
 void testPlan( void ) {
 	RUN_TEST( testRampInterpolation );
 	RUN_TEST( testRowCommands );
+	RUN_TEST( testExactRoundTrip );
 }
