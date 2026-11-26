@@ -260,3 +260,60 @@ the headings 0, +-45 and +-50 degrees, a one-tick ground run and the
 the honest 1600 ruler at HEAD still reports:
 
     nav: the finish is unreachable from the route start (-9469 -8957 2448)
+
+## The lip launch, measured with `puffling arc`
+
+The 1400 figure above is a nav ladder rung, not a requirement. The ladder
+is 500, 800, 1100, 1400, ...; 1100 missed, so nav recorded 1400. The old
+launch tool could not see the real threshold either: it stopped a flight at
+160 ticks (1.28 s), and a ramp jump from this lip is airborne for about
+1.85 s. The tool also takes the player origin, not the floor.
+
+`puffling arc` flies one takeoff with the jump schedule as a parameter, for
+600 ticks, and reports where it lands. The origin is the floor plus 24.125,
+the same convention as nav's launch sites. Run from the windup's own
+handover line, aimed east at platform 39/40 (x -4176..-3824, y -9152..-8768,
+floor z 2497..2541):
+
+    ./build/release/puffling arc build/data/kragle-funrun.bsp \
+      --from -5947 -9059 2563.5 --yaw 0 \
+      --min 1140 --max 1150 --step 1 --jump-ticks 10 --ticks 600 \
+      --box -4176 -3824 -9152 -8768 2515 2575
+
+The flights jump on tick 1, ride the ramp, and take off with about 956 ups
+horizontal and 683 ups vertical at 1,142. Results:
+
+| arc | slowest entry that lands |
+|---|---|
+| flat single, from the lip catwalk (-5832 -9059 2612) | 1900 ups |
+| ramp single, windup handover line (-5947 -9059 2563.5) | **1142 ups** |
+| ramp single, windup's best site (-5966 -8881 2556) | 1160 ups |
+| ramp single, nav's site (-5871.4 -8781 2598), jump tick 0 | about 1470 ups |
+| ramp single, nav's site, jump tick 1 | **1100 ups** |
+| ramp plus a second jump press | same as ramp single |
+
+The last two rows isolate the cause. `launchFly` with `pre=0` presses jump
+on the first tick, before `PM_WalkMove` has ridden the slope; the jump gets
+270 ups of lift and no redirect. With `pre=1`, one ground tick converts
+about 410 ups of horizontal speed into vertical on the 23-degree ramp, and
+the jump adds 270 on top: takeoff 959 horizontal, 684 vertical. That is the
+difference between 1,470 and 1,100. The default ramp-top site uses `pre=0`;
+only the opt-in `PUFFLING_NAV_RAMP_FAN` builds `pre=1`.
+
+The second jump does nothing here. `PM_CheckJump` is called only from
+`PM_WalkMove`, and the runner is airborne from tick 1 to tick 231; an air
+press is ignored. There is no step or ramp inside the 400 ms window to
+land on, so the CPM double jump cannot extend this gap.
+
+The windup's best grounded speed is **1186** (`--full`, the state at
+-5966 -8881). It clears 1,160 by 26 ups and lands at x -4082, 78 units onto
+platform 40, with 1069 ups. So the first gap is legal at gravity 800. What
+was missing was not a technique but the right launch site: the windup
+handed over at 1000 at -5947 -9059, 142 ups below the threshold, while its
+own best state was 19 units west and 178 north.
+
+The route is now a search problem, not a physics one: hand the windup over
+at a grounded state of at least 1160 at a y inside the ramp corridor
+(-9152..-8768), launch east, then the already-swept chain
+40 -1000-> 41 -1500-> 42 -320-> 44/45 -1000-> 61 -1500-> 79 -1500-> 83
+-1500-> 90 -1500-> 96 -320-> 97 -1500-> 80, t9, finish.

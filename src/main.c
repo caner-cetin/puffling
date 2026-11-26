@@ -28,6 +28,7 @@
 #include "platforms.h"
 #include "envelope.h"
 #include "launch.h"
+#include "arc.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -234,6 +235,8 @@ int main( int argc, char **argv ) {
 	}
 	if ( !strcmp( argv[1], "launch" ) )
 		return launchMain( &w, argc, argv );
+	if ( !strcmp( argv[1], "arc" ) )
+		return arcMain( &w, argc, argv );
 	if ( !strcmp( argv[1], "ob" ) ) {
 		/* overbounce condition survey at a point. The documented OB
 		 * trigger is a fall frame ending with the box within a

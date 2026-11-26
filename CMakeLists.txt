@@ -95,6 +95,7 @@ add_executable(puffling
 	src/navgeom.c
 	src/envelope.c
 	src/launch.c
+	src/arc.c
 	src/platforms.c
 	src/platroute.c
 	src/platwalls.c
