@@ -20,6 +20,8 @@
  * and made every long launch read as "no landing". */
 #include "arc.h"
 #include "cpm.h"
+#include "plan.h"
+#include "beamlogic.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,9 +41,20 @@ typedef struct {
 	int set;
 } arcBox;
 
-static void arcCmd( float yaw, int air, int grounded, int up, simCmd *cmd ) {
+static float arcNorm( float a ) {
+	while ( a > 180.0f ) a -= 360.0f;
+	while ( a < -180.0f ) a += 360.0f;
+	return a;
+}
+
+static float arcVelHeading( const playerState_t *ps ) {
+	if ( hypotf( ps->velocity[0], ps->velocity[1] ) < 1.0f ) return 0.0f;
+	return ( float )( atan2f( ps->velocity[1], ps->velocity[0] ) * 180.0f / (float)M_PI );
+}
+
+static void arcCmd( float yaw, float yawRate, int tick, int air, int grounded, int up, simCmd *cmd ) {
 	memset( cmd, 0, sizeof( *cmd ) );
-	cmd->yaw = yaw;
+	cmd->yaw = grounded ? yaw : yaw + yawRate * ( float )( tick );
 	cmd->up = up;
 	if ( grounded ) {
 		cmd->forward = 127;
@@ -72,13 +85,13 @@ static int arcOnBox( const arcBox *b, const arcPoint *p ) {
 }
 
 /* Fly one policy. Returns the landing tick, or -1. */
-static int arcFlight( const simWorld *w, const float *from, float yaw, float speed,
-	int jump1, int jump2, int air, int ticks, int trace,
-	arcPoint *takeoff, arcPoint *landing, float *peakZ, float *maxSpeed ) {
+static int arcFlight( const simWorld *w, const float *from, float yaw, float yawRate, float speed,
+	int jump1, int jump2, int air, int ticks, int trace, int strafe, int bounce,
+	const arcBox *box, plan *rec, arcPoint *takeoff, arcPoint *landing, float *peakZ, float *maxSpeed ) {
 	simPlayer p;
 	simCmd cmd;
 	float rad = yaw * ( float )M_PI / 180.0f;
-	int k, leftGround = 0;
+	int k, leftGround = 0, alt = 1;
 	simPlacePlayer( w, &p, from, yaw );
 	p.ps.groundEntityNum = ENTITYNUM_WORLD;
 	p.ps.velocity[0] = cosf( rad ) * speed;
@@ -92,7 +105,22 @@ static int arcFlight( const simWorld *w, const float *from, float yaw, float spe
 	for ( k = 0; k < ticks; k++ ) {
 		int grounded = simGrounded( &p.ps );
 		int up = ( k == jump1 || k == jump2 ) ? 127 : 0;
-		arcCmd( yaw, air, grounded, up, &cmd );
+		if ( !grounded && strafe ) {
+			/* platroute's air law: the analytic strafe yaw on the side
+			 * that turns the velocity toward the launch heading, the
+			 * side alternating when the error is inside a degree */
+			float err = arcNorm( yaw - arcVelHeading( &p.ps ) );
+			int side = fabsf( err ) < 1.0f ? alt : err > 0.0f ? 1 : -1;
+			alt = -alt;
+			memset( &cmd, 0, sizeof( cmd ) );
+			cmd.yaw = searchAnalyticYaw( &p.ps, side, yaw );
+			cmd.forward = 0;
+			cmd.right = -side * 127;
+			cmd.up = up;
+		} else {
+			arcCmd( yaw, yawRate, k, air, grounded, up, &cmd );
+		}
+		if ( rec ) planPush( rec, 1, cmd.forward, cmd.right, cmd.up, cmd.yaw, cmd.pitch, cmd.attack );
 		simStep( w, &p, &cmd );
 		if ( p.dead ) return -1;
 		if ( p.ps.origin[2] > *peakZ ) *peakZ = p.ps.origin[2];
@@ -121,7 +149,12 @@ static int arcFlight( const simWorld *w, const float *from, float yaw, float spe
 			landing->z = p.ps.origin[2];
 			landing->speed = sp;
 			landing->vz = p.ps.velocity[2];
-			return k;
+			if ( box && arcOnBox( box, landing ) ) return k;
+			if ( !bounce ) return k;
+			/* a bounce keeps rolling: the next takeoff overwrites the
+			 * record, so the report shows the final launch and landing */
+			leftGround = 0;
+			takeoff->valid = 0;
 		}
 		if ( p.ps.origin[2] < from[2] - 2000.0f ) return -1;
 	}
@@ -141,8 +174,12 @@ static void arcPolicyName( char *buf, size_t n, int jump1, int jump2, int air ) 
 int arcMain( const simWorld *w, int argc, char **argv ) {
 	float from[3] = { 0 }, yaw = 0.0f, speed = 0.0f;
 	float vmin = 0.0f, vmax = 0.0f, vstep = 25.0f;
+	float yawRate = 0.0f, rateMin = 0.0f, rateMax = 0.0f, rateStep = 0.0f;
+	int yawSweep = 0;
 	int tickCap = ARC_TICKS, jumpTicks = 60, jump1 = 0, jump2 = ARC_NEVER, air = 0;
-	int haveFrom = 0, sweep = 0, trace = 0, i;
+	const char *outPath = NULL;
+	int haveFrom = 0, sweep = 0, trace = 0, strafe = 0, bounce = 0, i;
+	int jump2Ticks = 0;
 	arcBox box;
 	memset( &box, 0, sizeof( box ) );
 
@@ -161,6 +198,15 @@ int arcMain( const simWorld *w, int argc, char **argv ) {
 		else if ( !strcmp( argv[i], "--air" ) && i + 1 < argc ) air = atoi( argv[++i] );
 		else if ( !strcmp( argv[i], "--ticks" ) && i + 1 < argc ) tickCap = atoi( argv[++i] );
 		else if ( !strcmp( argv[i], "--trace" ) ) trace = 1;
+		else if ( !strcmp( argv[i], "--strafe" ) ) strafe = 1;
+		else if ( !strcmp( argv[i], "--bounce" ) ) bounce = 1;
+		else if ( !strcmp( argv[i], "--out" ) && i + 1 < argc ) outPath = argv[++i];
+		else if ( !strcmp( argv[i], "--jump2-ticks" ) && i + 1 < argc ) jump2Ticks = atoi( argv[++i] );
+		else if ( !strcmp( argv[i], "--yaw-rate" ) && i + 1 < argc ) yawRate = (float)(atof( argv[++i] ));
+		else if ( !strcmp( argv[i], "--yaw-sweep" ) && i + 3 < argc ) {
+			rateMin = (float)(atof( argv[++i] )); rateMax = (float)(atof( argv[++i] )); rateStep = (float)(atof( argv[++i] ));
+			yawSweep = 1;
+		}
 		else if ( !strcmp( argv[i], "--box" ) && i + 6 < argc ) {
 			box.x0 = (float)(atof( argv[i + 1] )); box.x1 = (float)(atof( argv[i + 2] ));
 			box.y0 = (float)(atof( argv[i + 3] )); box.y1 = (float)(atof( argv[i + 4] ));
@@ -186,11 +232,14 @@ int arcMain( const simWorld *w, int argc, char **argv ) {
 		arcPoint takeoff, landing;
 		float peak, maxSpeed;
 		char name[128];
+		plan rec;
 		int landed;
-		printf( "arc: speed %.1f, %s\n", (double)(speed), "" );
+		printf( "arc: speed %.1f, yaw rate %.2f deg/tick\n", (double)(speed), (double)(yawRate) );
 		arcPolicyName( name, sizeof( name ), jump1, jump2, air );
 		printf( "arc: %s\n", name );
-		landed = arcFlight( w, from, yaw, speed, jump1, jump2, air, tickCap, trace,
+		memset( &rec, 0, sizeof( rec ) );
+		landed = arcFlight( w, from, yaw, yawRate, speed, jump1, jump2, air, tickCap, trace, strafe, bounce,
+			box.set ? &box : NULL, outPath ? &rec : NULL,
 			&takeoff, &landing, &peak, &maxSpeed );
 		if ( takeoff.valid )
 			printf( "arc: takeoff tick %d at %.1f %.1f %.1f, speed %.1f, vz %.1f\n",
@@ -207,6 +256,11 @@ int arcMain( const simWorld *w, int argc, char **argv ) {
 			box.set ? ( arcOnBox( &box, &landing ) ? "  ON BOX" : "  off box" ) : "" );
 		if ( box.set && !arcOnBox( &box, &landing ) )
 			printf( "arc: miss by %.1f units\n", (double)(arcDist( &box, &landing )) );
+		if ( outPath ) {
+			planWrite( &rec, outPath );
+			printf( "arc: wrote %s (%d rows)\n", outPath, rec.count );
+		}
+		planFree( &rec );
 		return arcOnBox( &box, &landing ) || !box.set ? 0 : 1;
 	}
 
@@ -223,15 +277,23 @@ int arcMain( const simWorld *w, int argc, char **argv ) {
 	printf( "\n" );
 
 	for ( float s = vmin; s <= vmax + 0.01f; s += vstep ) {
-		int found = 0, bestAir = 0, bestJump = 0, bestTick = 0;
+		int found = 0, bestAir = 0, bestJump = 0, bestJump2 = jump2, bestTick = 0;
+		float bestRate = 0.0f;
 		arcPoint bestLanding, bestTakeoff;
 		float bestPeak = 0, bestDist = 1e30f;
 		int haveMiss = 0;
+		float r0 = yawSweep ? rateMin : 0.0f;
+		float r1 = yawSweep ? rateMax : 0.0f;
+		float rs = yawSweep ? rateStep : 1.0f;
+		for ( float rate = r0; rate <= r1 + 0.001f && !found; rate += rs )
 		for ( int j = 0; j < jumpTicks && !found; j++ )
+		for ( int j2 = jump2Ticks > 0 ? j + 1 : jump2;
+			j2 <= ( jump2Ticks > 0 ? j + jump2Ticks : jump2 ) && !found; j2++ )
 		for ( int a = 0; a < 5 && !found; a++ ) {
 			arcPoint takeoff, landing;
 			float peak, maxSpeed;
-			int landed = arcFlight( w, from, yaw, s, j, jump2, a, tickCap, 0,
+			int landed = arcFlight( w, from, yaw, rate, s, j, j2, a, tickCap, 0, strafe, bounce,
+				box.set ? &box : NULL, NULL,
 				&takeoff, &landing, &peak, &maxSpeed );
 			if ( landed < 0 ) continue;
 			if ( box.set ) {
@@ -243,9 +305,9 @@ int arcMain( const simWorld *w, int argc, char **argv ) {
 				}
 				if ( d == 0.0f ) {
 					found = 1;
-					bestAir = a; bestJump = j; bestTick = landed;
+					bestAir = a; bestJump = j; bestJump2 = j2; bestTick = landed;
 					bestLanding = landing; bestTakeoff = takeoff;
-					bestPeak = peak;
+					bestPeak = peak; bestRate = rate;
 				}
 			} else {
 				found = 1;
@@ -256,11 +318,11 @@ int arcMain( const simWorld *w, int argc, char **argv ) {
 		}
 		if ( found && box.set ) {
 			char name[128];
-			arcPolicyName( name, sizeof( name ), bestJump, jump2, bestAir );
-			printf( "  %5.0f ups: LANDS on tick %d at %.1f %.1f %.1f, speed %.1f, vz %.1f, peak %.1f, %s\n",
+			arcPolicyName( name, sizeof( name ), bestJump, bestJump2, bestAir );
+			printf( "  %5.0f ups: LANDS on tick %d at %.1f %.1f %.1f, speed %.1f, vz %.1f, peak %.1f, yaw rate %.2f, %s\n",
 				(double)(s), bestTick, (double)(bestLanding.x), (double)(bestLanding.y),
 				(double)(bestLanding.z), (double)(bestLanding.speed), (double)(bestLanding.vz),
-				(double)(bestPeak), name );
+				(double)(bestPeak), (double)(bestRate), name );
 			printf( "arc: slowest landing %.0f ups\n", (double)(s) );
 			printf( "arc: takeoff tick %d at %.1f %.1f %.1f, speed %.1f, vz %.1f\n",
 				bestTakeoff.tick, (double)(bestTakeoff.x), (double)(bestTakeoff.y),
@@ -276,9 +338,9 @@ int arcMain( const simWorld *w, int argc, char **argv ) {
 		if ( haveMiss ) {
 			char name[128];
 			arcPolicyName( name, sizeof( name ), bestJump, jump2, bestAir );
-			printf( "  %5.0f ups: miss %.0f at %.1f %.1f %.1f (tick %d), %s\n",
+			printf( "  %5.0f ups: miss %.0f at %.1f %.1f %.1f (tick %d), yaw rate %.2f, %s\n",
 				(double)(s), (double)(bestDist), (double)(bestLanding.x), (double)(bestLanding.y),
-				(double)(bestLanding.z), bestTick, name );
+				(double)(bestLanding.z), bestTick, (double)(bestRate), name );
 		} else
 			printf( "  %5.0f ups: no landing in %d ticks\n", (double)(s), tickCap );
 	}

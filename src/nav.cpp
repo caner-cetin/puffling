@@ -197,7 +197,7 @@ EdgeSpan outEdges( const navGraph *g, int a ) {
  * without rebuilding the whole edge store.
  */
 const uint32_t kNavCacheFormat = 2;
-const uint32_t kNavAlgorithm = 1;
+const uint32_t kNavAlgorithm = 2;   /* 2: ramp sites fly both jump ticks */
 const char kNavMagic[8] = { 'T', 'A', 'S', 'N', 'A', 'V', '0', '1' };
 
 struct NavCacheHeader {
@@ -762,7 +762,15 @@ void buildLaunches( navGraph *g, const simWorld *w, const std::vector<int> &walk
 		int walks = walkNear[(unsigned long)(a)];
 		/* the top edge of a ramp: launch uphill off it */
 		if ( walks < 8 && g->nz[(unsigned long)(a)] < 0.99f && g->nz[(unsigned long)(a)] >= 0.7f ) {
-			sites.push_back( { a, atan2f( -g->ny[(unsigned long)(a)], -g->nx[(unsigned long)(a)] ) * 180.0f / ( float )M_PI, 0 } );
+			float yaw = atan2f( -g->ny[(unsigned long)(a)], -g->nx[(unsigned long)(a)] ) * 180.0f / ( float )M_PI;
+			/* A ramp's top edge is a launch site twice. Jumping on the
+			 * first tick leaves before PM_WalkMove has ridden the slope,
+			 * so the jump gets 270 ups and no redirect. One ground tick
+			 * first converts the horizontal speed through the slope and
+			 * can be a third shorter in the speed it needs. kragle's lip
+			 * is 1470 on the first tick and 1100 on the second. */
+			sites.push_back( { a, yaw, 0 } );
+			sites.push_back( { a, yaw, 1 } );
 			continue;
 		}
 		/* facing a sloped face: jump at it. Recast climbs even faces too

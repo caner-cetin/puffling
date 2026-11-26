@@ -85,6 +85,9 @@ struct platWorld {
 	int routeExpanded;
 	int routeWallTurns;
 	void *nav;
+	/* a route may start at a point instead of the start trigger */
+	int hasRouteFrom;
+	float routeFrom[2];
 };
 
 int platLookupFlight( platWorld *pw, int site, int heading, int speedIdx, int mode );

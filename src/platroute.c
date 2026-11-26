@@ -1111,16 +1111,33 @@ int platRoute( platWorld *pw, const char *rulerOut, const char *landingsOut ) {
 		s.h[i] = d / pw->prm.hSpeed * pw->prm.epsilon;
 	}
 
-	/* the free windup crosses the start line at startSpeed, any way */
-	for ( i = 0; i < pw->nSites; i++ ) {
-		const platCell *c = &pw->cells[pw->sites[i].cell];
-		int hb;
-		if ( c->x + 15 < w->startMins[0] || c->x - 15 > w->startMaxs[0] ) continue;
-		if ( c->y + 15 < w->startMins[1] - 16 || c->y - 15 > w->startMaxs[1] + 16 ) continue;
-		if ( c->z + 32 < w->startMins[2] || c->z - 24 > w->startMaxs[2] ) continue;
-		for ( hb = 0; hb < STATE_HEADINGS; hb++ )
-			relax( &s, i, pw->prm.startSpeed, hb * 360.0f / STATE_HEADINGS, 0.0f, -1, 0, pw->sites[i].cell );
-		starts++;
+	/* a route given a point (the chain's seed) starts at the nearest site;
+	 * otherwise the free windup crosses the start line at startSpeed */
+	if ( pw->hasRouteFrom ) {
+		int best = -1, hb;
+		float bestD = 1e30f;
+		for ( i = 0; i < pw->nSites; i++ ) {
+			const platCell *c = &pw->cells[pw->sites[i].cell];
+			float d = hypotf( c->x - pw->routeFrom[0], c->y - pw->routeFrom[1] );
+			if ( d < bestD ) { bestD = d; best = i; }
+		}
+		if ( best >= 0 ) {
+			for ( hb = 0; hb < STATE_HEADINGS; hb++ )
+				relax( &s, best, pw->prm.startSpeed, hb * 360.0f / STATE_HEADINGS, 0.0f, -1, 0, pw->sites[best].cell );
+			starts++;
+		}
+	}
+	if ( !starts ) {
+		for ( i = 0; i < pw->nSites; i++ ) {
+			const platCell *c = &pw->cells[pw->sites[i].cell];
+			int hb;
+			if ( c->x + 15 < w->startMins[0] || c->x - 15 > w->startMaxs[0] ) continue;
+			if ( c->y + 15 < w->startMins[1] - 16 || c->y - 15 > w->startMaxs[1] + 16 ) continue;
+			if ( c->z + 32 < w->startMins[2] || c->z - 24 > w->startMaxs[2] ) continue;
+			for ( hb = 0; hb < STATE_HEADINGS; hb++ )
+				relax( &s, i, pw->prm.startSpeed, hb * 360.0f / STATE_HEADINGS, 0.0f, -1, 0, pw->sites[i].cell );
+			starts++;
+		}
 	}
 	if ( !starts ) {
 		fprintf( stderr, "platforms: no site at the start trigger\n" );
