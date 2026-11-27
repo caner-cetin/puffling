@@ -54,7 +54,8 @@ int viewColumnFloors( float x, float y, float zTop, float zBottom, viewFloor *ou
 		VectorSet( a, x, y, z );
 		if ( !inAir( a ) ) { z -= 8.0f; continue; }
 		VectorSet( b, x, y, zBottom );
-		CM_BoxTrace( &tr, a, b, vec3_origin, vec3_origin, 0, MASK_PLAYERSOLID | CONTENTS_LAVA | CONTENTS_SLIME, qfalse );
+		/* the server trace, so a brush-entity mover top is a floor */
+		simTraceBox( &tr, a, b, vec3_origin, vec3_origin, MASK_PLAYERSOLID | CONTENTS_LAVA | CONTENTS_SLIME );
 		if ( tr.fraction >= 1.0f ) break;
 		out[n].z = tr.endpos[2];
 		out[n].nz = tr.plane.normal[2];

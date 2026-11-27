@@ -75,3 +75,32 @@ change. The next tools are: a normal-player place or server trace for
 the mover gate; mover-top, water and teleport edges in the platform
 graph; then the snapping/half-beat, groundboost and overbounce actions
 in the route search. None of these are a longer lattice run.
+
+## Platform graph after the mover scan
+
+The platform graph's floor scan now uses the server trace, so the mover
+top and the water-column floors are in it:
+
+| build | platforms | regions | sites | flights | pairs |
+|---|---:|---:|---:|---:|---:|
+| before the mover fix | 100 | 50 | 1,255,967 | 639,656 | 311 |
+| after | 102 | 52 | 1,255,999 | 648,328 | 314 |
+
+Platform **54** is the *7 top: x -1024..-768, y -8512..-8256, floor z
+3201, area 65,536, drop 5,753. The two extra platforms and regions are
+the mover tops the static graph could not see.
+
+## Nav and route blocker
+
+The nav's Recast voxelizer is still world-only: `nav --movers` reports
+0 floors near all three movers. Its leg 1 (start to finish) reports
+**1563 goal floors, 0 flown**, and `nav --from` the start line is
+"finish unreachable" at every z from 2047 to 2647. The platform A* from
+the start exits 1 after building that nav. The t0..t3 net shortcut to
+old 79 therefore cannot be tested through the current nav, and the
+platform graph still has no teleport edges.
+
+The first physical shortcut is the **teleport net to old 79 from the
+start side**, but the exact blocker is the nav start-to-finish leg being
+0 flown plus the platform graph's missing net edges. The mover/water
+floors are now present; the net and the start leg are not.
