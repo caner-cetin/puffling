@@ -199,6 +199,17 @@ static float simMoverClip( const simWorld *w, const vec3_t start, const vec3_t e
 		vec3_t ofs, emin, emax, n;
 		qboolean ss;
 		float t;
+		int k;
+		/* broad phase: the three movers cover small corners of the
+		 * 500 MB grid, so reject the trace before the box sweep */
+		for ( k = 0; k < 3; k++ ) {
+			float tmin = ( start[k] < end[k] ? start[k] : end[k] ) + mins[k];
+			float tmax = ( start[k] < end[k] ? end[k] : start[k] ) + maxs[k];
+			float lo = m->mins[k], hi = m->maxs[k];
+			if ( k == m->axis ) { lo -= m->height; hi += m->height; }
+			if ( tmax < lo || tmin > hi ) break;
+		}
+		if ( k < 3 ) continue;
 		simMoverOffset( m, simNowSteps, ofs );
 		for ( b = 0; b < ( m->boxCount > 0 ? m->boxCount : 1 ); b++ ) {
 			const vec3_t *bmn = m->boxCount > 0 ? &m->boxMins[b] : &m->mins;

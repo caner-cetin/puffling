@@ -1319,6 +1319,7 @@ int platformsMain( const simWorld *w, int argc, char **argv ) {
 		else if ( !strcmp( argv[i], "--chain-report" ) && i + 1 < argc ) chainReport = argv[++i];
 		else if ( !strcmp( argv[i], "--chain-width" ) && i + 1 < argc ) chainCfg.width = atoi( argv[++i] );
 		else if ( !strcmp( argv[i], "--chain-edges" ) && i + 1 < argc ) chainCfg.maxEdges = atoi( argv[++i] );
+		else if ( !strcmp( argv[i], "--chain-ticks" ) && i + 1 < argc ) chainCfg.maxTicks = atoi( argv[++i] );
 		else if ( !strcmp( argv[i], "--chain-windup" ) && i + 1 < argc ) chainCfg.windupTicks = atoi( argv[++i] );
 		else if ( !strcmp( argv[i], "--chain-partial" ) && i + 1 < argc ) chainCfg.partialEdges = atoi( argv[++i] );
 		else if ( !strcmp( argv[i], "--chain-seed" ) && i + 1 < argc ) chainCfg.seed = argv[++i];
@@ -1373,9 +1374,9 @@ int platformsMain( const simWorld *w, int argc, char **argv ) {
 		pw = platBuild( w, &prm );
 		if ( sweep ) {
 			platSweep( pw );
-			platCacheWrite( pw, 1 );
+			if ( !getenv( "PUFFLING_NO_PLAT_CACHE" ) ) platCacheWrite( pw, 1 );
 			sweep = 0;   /* already swept and cached */
-		} else {
+		} else if ( !getenv( "PUFFLING_NO_PLAT_CACHE" ) ) {
 			platCacheWrite( pw, 0 );
 		}
 	}

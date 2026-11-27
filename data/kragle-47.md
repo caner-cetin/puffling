@@ -104,3 +104,67 @@ The first physical shortcut is the **teleport net to old 79 from the
 start side**, but the exact blocker is the nav start-to-finish leg being
 0 flown plus the platform graph's missing net edges. The mover/water
 floors are now present; the net and the start leg are not.
+
+## Teleport edges and the chain
+
+The platform sweep now adds the teleport trigger-to-destination edges:
+6 edges from the 12 triggers, and the graph is **319 platform pairs**
+(313 before). The start line is an airborne trigger, so the swept chain
+has no platform root there; the windup root is -1. From the grounded 77
+landing the chain reports:
+
+    swept path start 78 goal -1, 319 edges, maxSpeed 1600
+    no swept path to platform 59; closest reachable is 22 (ramp)
+    at -19992 -9232 2522, 1219 units from the goal
+
+So the nets did not connect the 77 suffix to the finish: the last 1,219
+units from the 22 ramp to platform 59 are missing from the swept graph.
+The t0..t3 net to old 79 is a self-reset under that platform, not a link
+from the start line. The first shortcut is therefore still untimed; the
+exact blocker is the **last 1,219 units, platform 22 to the finish**,
+plus the airborne start line that the platform sweep cannot root.
+
+The build itself is back to **59.9 s** with the mover broad phase; the
+cache is 443 MB and loads in under a second.
+
+## First engine-cleared shortcut
+
+The first map-function shortcut is the **t3 net from old 61 to old 79**,
+not a 77-suffix change. The route carries 1,188.9 ups at old 61; the
+direct flat jump to old 79 needs **1,443 ups**, 254.1 short. The t3 net
+bypasses it.
+
+| stage | plan | moves | time | gate |
+|---|---|---:|---:|---|
+| old 61 to old 79 via t3 | `build/plans/kragle-arc-to79-clear.tas` | 1,714 | **13,712 ms** | `build/gate-kragle-to79-clear`: 1,514 matched, **0 divergent** |
+| old 79 to old 83 via t6 | `build/plans/kragle-lattice-to83.tas` | 3,665 | 29,320 ms | `build/gate-kragle-to83`: 3,465 matched, 0 divergent |
+| old 90, mover-clear | `build/plans/kragle-clear90-y5s.tas` | 4,287 | 34,296 ms | `build/gate-kragle-to90-clear`: 4,287 matched, 0 divergent |
+| old 80 frontier | `build/plans/kragle-after90-lattice.tas` | 6,287 | 50,296 ms | `build/gate-kragle-lattice-90`: 6,288 matched, 0 divergent |
+
+The t3 shortcut reaches old 79 at **13.712 s**, including the 200 settle
+moves, against the 82.5 route's 49.8 s prefix. That is the first physical
+shortcut and its time. The 82.5 route uses only t9; the 47.4 record's
+early chain uses t3 and t6, then the mover-clear 90.
+
+## Readme
+
+`kraglecpm.pk3` contains five BSPs (`kragle-drun`, `kragle-funrun`,
+`kragle-funrun2`, `kragle-smallrun`, `kragle-urun`) and no readme or text
+file. The author's notes are not in the pk3. The map facts in this
+directory (`kragle-after42.md`, the engine gates and the teleport table)
+are the available written source.
+
+## Water and speed
+
+The pmove swims (`PM_WaterMove`; the *7 fall stalls at z 3361 in water),
+and the platform floor scan now sees the water-column floors. The graph
+still has no **swim/exit edge** from the water surface, so the route
+search cannot leave the water. The water volume is at the *7 mover's
+pit; the t3/t6 chain does not enter it.
+
+The engine-cleared early chain runs at 1,188.9 ups at old 61, 1,297.5 at
+the 42/44 handover, and 905/762 after the nets. The 47.416 record
+averages about 1,583 ups. The sim's 16-bit view snapping is in
+`PM_UpdateViewAngles`; the half-beat above 320 ups is in `hop.c`. The
+route search does not price the half-beat, the groundboost or the
+overbounce, which is the remaining speed gap after the nets.

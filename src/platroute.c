@@ -434,6 +434,25 @@ static int cmpEdge( const void *a, const void *b ) {
 	return x->to - y->to;
 }
 
+/* the highest cell at or below a teleport destination; the destination
+ * origin floats above the floor the game drops the player onto */
+static int platCellBelow( const platWorld *pw, const float *o ) {
+	int ix = ( int )floorf( ( o[0] - pw->x0 ) / pw->prm.cell );
+	int iy = ( int )floorf( ( o[1] - pw->y0 ) / pw->prm.cell );
+	int dx, dy, best = -1;
+	float bz = -1e9f;
+	for ( dy = -1; dy <= 1; dy++ )
+		for ( dx = -1; dx <= 1; dx++ ) {
+			int x = ix + dx, y = iy + dy, k;
+			if ( x < 0 || y < 0 || x >= pw->nx || y >= pw->ny ) continue;
+			for ( k = pw->colStart[y * pw->nx + x]; k < pw->colStart[y * pw->nx + x + 1]; k++ ) {
+				const platCell *c = &pw->cells[k];
+				if ( c->z <= o[2] + 8.0f && c->z > bz ) { bz = c->z; best = k; }
+			}
+		}
+	return best;
+}
+
 void platSweep( platWorld *pw ) {
 	int *sites, n = 0, i, t, threads = pw->prm.threads > 0 ? pw->prm.threads : 1;
 	size_t total;
@@ -557,6 +576,59 @@ void platSweep( platWorld *pw ) {
 				if ( sc->y > ed->lmaxs[1] ) ed->lmaxs[1] = sc->y;
 			}
 		}
+	}
+	/* teleport nets: a trigger volume joins the floor under it to the
+	 * destination floor, independent of speed and heading */
+	if ( pw->w->nTeleports > 0 ) {
+		int tcap = pw->nEdges + pw->w->nTeleports + 8;
+		pw->edges = realloc( pw->edges, ( size_t )tcap * sizeof( platEdge ) );
+	}
+	for ( int ti = 0; ti < pw->w->nTeleports; ti++ ) {
+		const simTeleport *t = &pw->w->teleports[ti];
+		float o[3], d[3];
+		int tc, dc, from, to;
+		platEdge *ed;
+		o[0] = ( t->mins[0] + t->maxs[0] ) * 0.5f;
+		o[1] = ( t->mins[1] + t->maxs[1] ) * 0.5f;
+		o[2] = t->boxMaxs[0][2];
+		/* the player drops into the trigger from the lowest platform
+		 * above it; that platform is the edge's from side, and a reset
+		 * back onto the same platform is a valid self edge */
+		{
+			int ix = ( int )floorf( ( o[0] - pw->x0 ) / pw->prm.cell );
+			int iy = ( int )floorf( ( o[1] - pw->y0 ) / pw->prm.cell );
+			int col, k, fc = -1;
+			if ( ix >= 0 && iy >= 0 && ix < pw->nx && iy < pw->ny ) {
+				col = iy * pw->nx + ix;
+				for ( k = pw->colStart[col]; k < pw->colStart[col + 1]; k++ )
+					if ( pw->cells[k].z > t->boxMaxs[0][2]
+						&& ( fc < 0 || pw->cells[k].z < pw->cells[fc].z ) )
+						fc = k;
+			}
+			tc = fc;
+		}
+		VectorCopy( t->dest, d );
+		dc = platCellBelow( pw, d );
+		if ( tc < 0 || dc < 0 ) continue;
+		from = pw->cells[tc].plat;
+		to = pw->cells[dc].plat;
+		ed = &pw->edges[pw->nEdges++];
+		memset( ed, 0, sizeof( *ed ) );
+		ed->from = from;
+		ed->to = to;
+		ed->flights = 1;
+		ed->minSpeed = 0.0f;
+		ed->minTicks = 0.0f;
+		ed->bestArrive = 400.0f;
+		ed->gapMin = ed->gapMax = hypotf( d[0] - o[0], d[1] - o[1] );
+		ed->drop = o[2] - d[2];
+		VectorCopy( o, ed->launch );
+		VectorCopy( d, ed->land );
+		ed->headingMin = ed->headingMax = t->angles[1];
+		ed->lmins[0] = ed->lmaxs[0] = o[0];
+		ed->lmins[1] = ed->lmaxs[1] = o[1];
+		if ( getenv( "PUFFLING_VERBOSE" ) )
+			printf( "teleport edge %d: from %d to %d cells %d %d\n", ti, from, to, tc, dc );
 	}
 	qsort( pw->edges, pw->nEdges, sizeof( platEdge ), cmpEdge );
 	printf( "platforms: swept %d flights from %d launch sites, %d platform pairs connected\n",
@@ -1102,7 +1174,7 @@ int platRoute( platWorld *pw, const char *rulerOut, const char *landingsOut ) {
 		navParams np;
 		navDefaults( &np );
 		np.threads = pw->prm.threads;
-		pw->nav = navBuild( w, w->name, &np );
+		pw->nav = navOpen( w, w->name, &np );
 		if ( pw->nav && navSolve( pw->nav, w ) < 2 ) {
 			navFree( pw->nav );
 			pw->nav = NULL;

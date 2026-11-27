@@ -8,7 +8,7 @@ build and sweep. The cache makes the later runs load the same graph.
 The cache is one file per BSP and parameter set under `.cache/platforms`.
 It is keyed by the BSP checksum, cell size, air constants, wall-turn
 settings, the nav switch, the sweep flag and the compile-time flight
-ladder, headings and modes. The format is 4; changing any of those inputs
+ladder, headings and modes. The format is 5; changing any of those inputs
 changes the file name, and an old file is simply not opened.
 
 ## Layout
@@ -18,7 +18,7 @@ data first:
 
 | section | contents |
 |---|---|
-| header, key | magic, format 4, checksum, counts, section offsets |
+| header, key | magic, format 5, checksum, counts, section offsets |
 | edges | the swept platform edges, 313 pairs |
 | flights | every rolled flight |
 | sites | route nodes |

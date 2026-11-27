@@ -1418,6 +1418,16 @@ int platChain( platWorld *pw, const platChainCfg *cfg, const char *planOut, cons
 			memset( &windup, 0, sizeof( windup ) );
 			simInitPlayer( pw->w, &entry );
 		}
+		if ( !pw->hasRouteFrom ) {
+			pw->hasRouteFrom = 1;
+			pw->routeFrom[0] = entry.ps.origin[0];
+			pw->routeFrom[1] = entry.ps.origin[1];
+			pw->routeFromSpeed = simXY( &entry.ps );
+			pw->routeFromZ = entry.ps.origin[2];
+			pw->hasRouteFromZ = 1;
+			pw->routeFromHeading = ( float )( atan2f( entry.ps.velocity[1], entry.ps.velocity[0] ) * 180.0 / M_PI );
+			pw->hasRouteFromHeading = pw->routeFromSpeed > 1.0f;
+		}
 	}
 
 	if ( !cfg->ruler && !cfg->sweep && ( !pw->route || pw->routeLen <= 0 ) ) {
@@ -1450,7 +1460,7 @@ int platChain( platWorld *pw, const platChainCfg *cfg, const char *planOut, cons
 		navParams np;
 		navDefaults( &np );
 		np.threads = pw->prm.threads;
-		pw->nav = navBuild( pw->w, pw->w->name, &np );
+		pw->nav = navOpen( pw->w, pw->w->name, &np );
 		if ( pw->nav && navSolve( pw->nav, pw->w ) < 2 ) {
 			navFree( pw->nav );
 			pw->nav = NULL;
