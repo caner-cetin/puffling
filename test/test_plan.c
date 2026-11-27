@@ -8,6 +8,30 @@
 #include "plan.h"
 
 #include <string.h>
+#include <stdio.h>
+
+static void testSpawnRowParse( void ) {
+	const char *path = "/tmp/puffling-spawn-row.tas";
+	FILE *f = fopen( path, "w" );
+	plan p;
+	TEST_ASSERT_NOT_NULL( f );
+	fputs( "spawn 1.5 2.5 3.5 90 100 200 0 1 4 2 0 1 7 12 34\n", f );
+	fputs( "input 2 127 0 0 45 0\n", f );
+	fclose( f );
+	p = planParse( path );
+	TEST_ASSERT_TRUE( p.hasSpawnOverride );
+	TEST_ASSERT_DOUBLE_WITHIN( 1e-4, 1.5, ( double ) p.spawnOrigin[0] );
+	TEST_ASSERT_DOUBLE_WITHIN( 1e-4, 3.5, ( double ) p.spawnOrigin[2] );
+	TEST_ASSERT_DOUBLE_WITHIN( 1e-4, 200.0, ( double ) p.spawnVelocity[1] );
+	TEST_ASSERT_TRUE( p.spawnHaste );
+	TEST_ASSERT_EQUAL_INT( 4, p.spawnJumpTime );
+	TEST_ASSERT_EQUAL_INT( 2, p.spawnFlags );
+	TEST_ASSERT_EQUAL_INT( 12, p.spawnStartStep );
+	TEST_ASSERT_EQUAL_INT( 34, p.spawnSteps );
+	TEST_ASSERT_EQUAL_INT( 1, p.count );
+	planFree( &p );
+	remove( path );
+}
 
 static void testRampInterpolation( void ) {
 	planRow r;
@@ -144,4 +168,5 @@ static void testRowCommands( void ) {
 void testPlan( void ) {
 	RUN_TEST( testRampInterpolation );
 	RUN_TEST( testRowCommands );
+	RUN_TEST( testSpawnRowParse );
 }

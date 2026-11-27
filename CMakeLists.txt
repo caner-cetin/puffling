@@ -73,6 +73,7 @@ add_executable(puffling
 	src/sha256.c
 	src/shim.c
 	src/sim.c
+	src/entities.c
 	src/plan.c
 	src/search.c
 	src/beamlogic.c

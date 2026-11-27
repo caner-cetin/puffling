@@ -38,12 +38,15 @@ static inline int simJumpActive( const playerState_t *ps ) {
  * the ramp), so keep each brush box and test them separately. mins/maxs
  * is the union, for reporting and for the push aim. */
 #define SIM_TRIGGER_BOXES 8
+#define SIM_MOVER_BOXES 48
 typedef struct {
 	vec3_t mins, maxs;   /* union of the trigger brush boxes */
 	int boxCount;
 	vec3_t boxMins[SIM_TRIGGER_BOXES], boxMaxs[SIM_TRIGGER_BOXES];
 	vec3_t dest;          /* the target_teleporter's origin */
 	vec3_t angles;        /* its s.angles: "angle" yaw, zero when absent */
+	char target[64];      /* the entity's target key */
+	char model[32];       /* its brush model, "*3" and so on */
 } simTeleport;
 
 typedef struct {
@@ -51,6 +54,8 @@ typedef struct {
 	int boxCount;
 	vec3_t boxMins[SIM_TRIGGER_BOXES], boxMaxs[SIM_TRIGGER_BOXES];
 	vec3_t launch;       /* AimAtTarget's origin2: velocity is SET to this */
+	char target[64];
+	char model[32];
 } simPush;
 
 typedef struct {
@@ -62,13 +67,26 @@ typedef struct {
 
 typedef struct {
 	vec3_t mins, maxs;         /* the brush's bounds at its spawn position */
-	vec3_t boxMins[8], boxMaxs[8];
+	vec3_t boxMins[SIM_MOVER_BOXES], boxMaxs[SIM_MOVER_BOXES];
 	int boxCount;
 	float speed;              /* seconds for one bob cycle (default 4) */
 	float height;             /* amplitude either side of spawn (default 32) */
 	float phase;
 	int axis;                 /* 0 z, 1 x, 2 y (spawnflags 1 and 2) */
+	char model[32];
+	char targetname[64];
 } simMover;
+
+/* Every item and weapon spawn, with the origin the game rests it at.
+ * The planner reads the rocket launcher, haste and envirosuit fields
+ * below; the table is for entity reports and for consumers that need the
+ * whole map's pickups. */
+typedef struct {
+	char classname[64];
+	char model[32];
+	vec3_t origin;
+	int count, spawnflags;
+} simItem;
 
 typedef struct {
 	char name[MAX_QPATH];
@@ -86,6 +104,8 @@ typedef struct {
 	int nHurts;
 	simMover movers[8];
 	int nMovers;
+	simItem items[64];
+	int nItems;
 	vec3_t rlOrigin;           /* weapon_rocketlauncher pickup, if any */
 	qboolean hasRLSpawn;
 	vec3_t enviroOrigin;      /* item_enviro pickup, if any */
@@ -245,6 +265,18 @@ void simTraceBox( trace_t *tr, const vec3_t start, const vec3_t end,
  * in the world list when the BSP model leaf holds a different brush, else
  * the model header as one box. Returns the box count. */
 int simModelTriggerBoxes( clipHandle_t handle, vec3_t *mins, vec3_t *maxs, int max );
+/* Every brush of a brush model, solid included: a func_bobbing is a
+ * staircase or a lattice, not one box, and the collision must see each
+ * brush. Falls back to the model header when the leaf list is empty. */
+int simModelBrushBoxes( clipHandle_t handle, vec3_t *mins, vec3_t *maxs, int max );
+/* func_bobbing motion: TR_SINE, base + sin( ( t - duration * phase ) /
+ * duration * 2 pi ) * height, along the mover's axis. */
+void simMoverOffset( const simMover *m, int timeMs, vec3_t out );
+/* The pmove's trace with the map's func_bobbing brushes included at the
+ * given server time. simStep uses it automatically; probes that need the
+ * real moving geometry call this directly. */
+void simTraceBoxAt( trace_t *tr, const vec3_t start, const vec3_t end,
+	const vec3_t mins, const vec3_t maxs, int mask, int timeMs );
 /* Engine traps the movement code calls; shim.c provides them. */
 void trap_SnapVector( float *v );
 void BotDrawDebugPolygons( void ( *drawPoly )( int color, int numPoints, float *points ), int value );

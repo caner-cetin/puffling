@@ -213,6 +213,32 @@ void BotDrawDebugPolygons( void ( *drawPoly )( int color, int numPoints, float *
  * the brushes, so the sim keeps each trigger-content brush that overlaps
  * the model header. Keep them separate: teleporter 2's east and west
  * brushes leave the centre over the south ramp open. */
+int simModelBrushBoxes( clipHandle_t handle, vec3_t *mins, vec3_t *maxs, int max ) {
+	vec3_t hmins, hmaxs;
+	int found = 0;
+	int first = 0, count = cm.numBrushes;
+	CM_ModelBounds( handle, hmins, hmaxs );
+	if ( handle > 0 && handle < cm.numSubModels ) {
+		first = cm.cmodels[handle].leaf.firstLeafBrush;
+		count = cm.cmodels[handle].leaf.numLeafBrushes;
+	}
+	for ( int i = 0; i < count && found < max; i++ ) {
+		int bi = ( handle > 0 && handle < cm.numSubModels ) ? cm.leafbrushes[first + i] : i;
+		const cbrush_t *b;
+		if ( bi < 0 || bi >= cm.numBrushes ) continue;
+		b = &cm.brushes[bi];
+		VectorCopy( b->bounds[0], mins[found] );
+		VectorCopy( b->bounds[1], maxs[found] );
+		found++;
+	}
+	if ( !found ) {
+		VectorCopy( hmins, mins[0] );
+		VectorCopy( hmaxs, maxs[0] );
+		found = 1;
+	}
+	return found;
+}
+
 int simModelTriggerBoxes( clipHandle_t handle, vec3_t *mins, vec3_t *maxs, int max ) {
 	vec3_t hmins, hmaxs;
 	int found = 0;

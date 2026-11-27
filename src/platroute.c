@@ -380,6 +380,7 @@ int platLookupFlight( platWorld *pw, int site, int heading, int speedIdx, int mo
 /* ---- the sweep: the platform graph for the report and the picture ---- */
 
 static const int sweepSpeeds[] = { 0, 4, 8, 12 };      /* 320, 640, 1000, 1500 */
+static const int sweepSpeedsQuick[] = { 0, 8, 12 };    /* 320, 1000, 1500 */
 static const int sweepModes[] = { 0, NSTEER };          /* jump, fall; straight */
 #define SWEEP_PER_HEADING ( int )( ( sizeof( sweepSpeeds ) / sizeof( int ) ) * ( sizeof( sweepModes ) / sizeof( int ) ) )
 
@@ -389,6 +390,9 @@ typedef struct {
 	const int *sites;
 	int nSites;
 	platFlight *out;          /* nSites * FLIGHT_HEADINGS * SWEEP_PER_HEADING */
+	const int *speeds;
+	int nSpeeds;
+	int headingStep;
 } sweepJob;
 
 /* a heading leaves the platform when the floor 40 units along it is
@@ -409,9 +413,9 @@ static void *sweepWorker( void *arg ) {
 	if ( j->tid > 0 ) cmStamp = ( j->tid + 1 ) << 28;
 	for ( i = j->tid; i < j->nSites; i += j->threads ) {
 		const platCell *c = &j->pw->cells[j->pw->sites[j->sites[i]].cell];
-		for ( h = 0; h < FLIGHT_HEADINGS; h++ ) {
+		for ( h = 0; h < FLIGHT_HEADINGS; h += j->headingStep ) {
 			int ok = outward( j->pw, c, h ), q = 0;
-			for ( a = 0; a < ( int )( sizeof( sweepSpeeds ) / sizeof( int ) ); a++ )
+			for ( a = 0; a < j->nSpeeds; a++ )
 				for ( b = 0; b < ( int )( sizeof( sweepModes ) / sizeof( int ) ); b++, q++ ) {
 					platFlight *f = &j->out[( ( size_t )i * FLIGHT_HEADINGS + h ) * SWEEP_PER_HEADING + q];
 					if ( !ok ) {
@@ -421,7 +425,7 @@ static void *sweepWorker( void *arg ) {
 						f->site = -1;
 						continue;
 					}
-					platFly( j->pw, j->sites[i], h, sweepSpeeds[a], sweepModes[b], f, NULL, 0, NULL );
+					platFly( j->pw, j->sites[i], h, j->speeds[a], sweepModes[b], f, NULL, 0, NULL );
 				}
 		}
 	}
@@ -449,6 +453,7 @@ void platSweep( platWorld *pw ) {
 		if ( pw->sites[i].launch ) sites[n++] = i;
 	total = ( size_t )n * FLIGHT_HEADINGS * SWEEP_PER_HEADING;
 	out = malloc( ( total ? total : 1 ) * sizeof( platFlight ) );
+	for ( size_t q = 0; q < total; q++ ) out[q].site = -1;
 	for ( t = 0; t < threads; t++ ) {
 		jobs[t].pw = pw;
 		jobs[t].tid = t;
@@ -456,6 +461,10 @@ void platSweep( platWorld *pw ) {
 		jobs[t].sites = sites;
 		jobs[t].nSites = n;
 		jobs[t].out = out;
+		jobs[t].speeds = pw->prm.sweepQuick ? sweepSpeedsQuick : sweepSpeeds;
+		jobs[t].nSpeeds = pw->prm.sweepQuick ? ( int )( sizeof( sweepSpeedsQuick ) / sizeof( int ) )
+			: ( int )( sizeof( sweepSpeeds ) / sizeof( int ) );
+		jobs[t].headingStep = pw->prm.sweepQuick ? 4 : 1;
 	}
 	for ( t = 1; t < threads; t++ ) pthread_create( &tid[t], NULL, sweepWorker, &jobs[t] );
 	sweepWorker( &jobs[0] );
@@ -1115,8 +1124,10 @@ int platRoute( platWorld *pw, const char *rulerOut, const char *landingsOut ) {
 	for ( i = 0; i < pw->nSites; i++ ) {
 		const platCell *c = &pw->cells[pw->sites[i].cell];
 		int hb;
-		if ( c->x + 15 < w->startMins[0] || c->x - 15 > w->startMaxs[0] ) continue;
-		if ( c->y + 15 < w->startMins[1] - 16 || c->y - 15 > w->startMaxs[1] + 16 ) continue;
+		if ( c->x + 15 < w->startMins[0] - pw->prm.startMargin ) continue;
+		if ( c->x - 15 > w->startMaxs[0] + pw->prm.startMargin ) continue;
+		if ( c->y + 15 < w->startMins[1] - pw->prm.startMargin ) continue;
+		if ( c->y - 15 > w->startMaxs[1] + pw->prm.startMargin ) continue;
 		if ( c->z + 32 < w->startMins[2] || c->z - 24 > w->startMaxs[2] ) continue;
 		for ( hb = 0; hb < STATE_HEADINGS; hb++ )
 			relax( &s, i, pw->prm.startSpeed, hb * 360.0f / STATE_HEADINGS, 0.0f, -1, 0, pw->sites[i].cell );

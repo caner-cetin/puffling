@@ -24,6 +24,12 @@ float simSlamSpeed = 150.0f;
  * probe from the tool, the rocket flight), so it records no contact. */
 static _Thread_local const playerState_t *simTracePs;
 
+/* The server time of the move currently being stepped, and whether the
+ * map's func_bobbing brushes take part in traces. -1 turns them off.
+ * simStep sets both around its pmove; the nav, ruler and platform
+ * builders leave them off because they analyse the static map. */
+static _Thread_local int simMoverTimeMs = -1;
+
 /* every blocking trace of the last step, in call order. The pmove makes
  * at most about eleven per step (ground, four slide bumps, three step-up
  * probes, four slide bumps again, step-down); sixteen is a safe cap and
@@ -142,6 +148,97 @@ static void simClassifyStep( simPlayer *p, const vec3_t preOrigin, const vec3_t 
 		simStepContact = wallBest;
 }
 
+/* ---- func_bobbing motion and collision ---- */
+
+void simMoverOffset( const simMover *m, int timeMs, vec3_t out ) {
+	float duration = m->speed > 0.0f ? m->speed * 1000.0f : 4000.0f;
+	float phase = ( float )timeMs / duration - m->phase;
+	float s = sinf( phase * 2.0f * ( float )M_PI ) * m->height;
+	int axis = m->axis == 1 ? 0 : m->axis == 2 ? 1 : 2;
+	VectorClear( out );
+	out[axis] = s;
+}
+
+/* Sweep the player box against one mover brush, expanded by the player's
+ * box (Minkowski sum). Returns the fraction, or 1 for no contact. */
+static float simSweepMoverBox( const vec3_t start, const vec3_t end,
+	const vec3_t mins, const vec3_t maxs, const simMover *m, int box,
+	const vec3_t offset, vec3_t normal, qboolean *startsolid ) {
+	vec3_t lo, hi, d;
+	float tmin = 0.0f, tmax = 1.0f, enter = 0.0f;
+	int axis = -1, i, sign = 0;
+	for ( i = 0; i < 3; i++ ) {
+		lo[i] = m->boxMins[box][i] + offset[i] - maxs[i];
+		hi[i] = m->boxMaxs[box][i] + offset[i] - mins[i];
+		d[i] = end[i] - start[i];
+	}
+	VectorClear( normal );
+	*startsolid = qfalse;
+	for ( i = 0; i < 3; i++ ) {
+		if ( fabsf( d[i] ) < 1e-6f ) {
+			if ( start[i] < lo[i] || start[i] > hi[i] ) return 1.0f;
+			continue;
+		}
+		{
+			float t1 = ( lo[i] - start[i] ) / d[i];
+			float t2 = ( hi[i] - start[i] ) / d[i];
+			int s = d[i] > 0.0f ? -1 : 1;
+			if ( t1 > t2 ) { float q = t1; t1 = t2; t2 = q; }
+			if ( t1 > tmin ) { tmin = t1; axis = i; sign = s; enter = t1; }
+			if ( t2 < tmax ) tmax = t2;
+			if ( tmin > tmax ) return 1.0f;
+		}
+	}
+	if ( tmax < 0.0f || tmin > 1.0f ) return 1.0f;
+	if ( enter < 0.0f ) {
+		/* the box starts inside: the engine would push out; the planner
+		 * treats it as a blocked move, not a pass-through */
+		*startsolid = qtrue;
+		return 0.0f;
+	}
+	if ( axis >= 0 ) normal[axis] = ( float )sign;
+	return enter;
+}
+
+static void simTraceMovers( trace_t *tr, const vec3_t start, const vec3_t mins,
+	const vec3_t maxs, const vec3_t end ) {
+	int i, b;
+	float best = 1.1f;
+	vec3_t bestNormal, offset, normal;
+	qboolean bestStart = qfalse;
+	if ( !s_world || s_world->nMovers <= 0 || simMoverTimeMs < 0 ) return;
+	VectorClear( bestNormal );
+	for ( i = 0; i < s_world->nMovers; i++ ) {
+		const simMover *m = &s_world->movers[i];
+		qboolean startSolid;
+		simMoverOffset( m, simMoverTimeMs, offset );
+		for ( b = 0; b < m->boxCount; b++ ) {
+			float f = simSweepMoverBox( start, end, mins, maxs, m, b, offset, normal, &startSolid );
+			if ( f < best ) {
+				best = f;
+				VectorCopy( normal, bestNormal );
+				bestStart = startSolid;
+			}
+		}
+	}
+	if ( best > 1.0f ) return;
+	if ( best >= tr->fraction && !bestStart ) return;
+	tr->fraction = best;
+	VectorCopy( bestNormal, tr->plane.normal );
+	VectorCopy( start, tr->endpos );
+	{
+		vec3_t delta;
+		VectorSubtract( end, start, delta );
+		VectorMA( tr->endpos, best, delta, tr->endpos );
+	}
+	tr->plane.dist = DotProduct( tr->endpos, tr->plane.normal );
+	tr->contents = CONTENTS_SOLID;
+	tr->surfaceFlags = 0;
+	tr->entityNum = ENTITYNUM_WORLD;
+	if ( bestStart ) tr->startsolid = qtrue;
+	tr->allsolid = qfalse;
+}
+
 /* ---- pmove glue: the world through the same calls qagame makes ---- */
 
 static void simTrace( trace_t *results, const vec3_t start, const vec3_t mins, const vec3_t maxs,
@@ -154,6 +251,9 @@ static void simTrace( trace_t *results, const vec3_t start, const vec3_t mins, c
 #pragma clang diagnostic pop
 	/* sv_world.c marks the hit after CM_BoxTrace; pmove reads entityNum */
 	results->entityNum = results->fraction != 1.0f ? ENTITYNUM_WORLD : ENTITYNUM_NONE;
+	/* the moving brushes are game entities, not world geometry; include
+	 * them at the command's own server time */
+	if ( contentMask & MASK_PLAYERSOLID ) simTraceMovers( results, start, mins, maxs, end );
 	simRecordContact( results );
 }
 
@@ -172,6 +272,15 @@ void simTraceBox( trace_t *tr, const vec3_t start, const vec3_t end,
 	tr->entityNum = tr->fraction != 1.0f ? ENTITYNUM_WORLD : ENTITYNUM_NONE;
 }
 
+void simTraceBoxAt( trace_t *tr, const vec3_t start, const vec3_t end,
+	const vec3_t mins, const vec3_t maxs, int mask, int timeMs ) {
+	int saved = simMoverTimeMs;
+	simTraceBox( tr, start, end, mins, maxs, mask );
+	simMoverTimeMs = timeMs;
+	simTraceMovers( tr, start, mins, maxs, end );
+	simMoverTimeMs = saved;
+}
+
 int simGrounded( const playerState_t *ps ) {
 	return ps->groundEntityNum != ENTITYNUM_NONE;
 }
@@ -187,6 +296,7 @@ typedef struct {
 	float angle;
 	int spawnflags;
 	int damage;
+	int count;
 	float speed, height, phase;   /* func_bobbing: cycle seconds, amplitude, offset */
 } simEnt;
 
@@ -223,6 +333,7 @@ static void simParseBlock( const char *block, simEnt *e ) {
 		else if ( !strcmp( key, "yaw" ) ) e->angle = (float)(atof( value ));
 		else if ( !strcmp( key, "spawnflags" ) ) e->spawnflags = atoi( value );
 		else if ( !strcmp( key, "dmg" ) ) e->damage = atoi( value );
+		else if ( !strcmp( key, "count" ) ) e->count = atoi( value );
 		else if ( !strcmp( key, "speed" ) ) e->speed = (float)(atof( value ));
 		else if ( !strcmp( key, "height" ) ) e->height = (float)(atof( value ));
 		else if ( !strcmp( key, "phase" ) ) e->phase = (float)(atof( value ));
@@ -321,14 +432,20 @@ static void simFindGameTriggers( simWorld *w, const simEnt *ents, int count ) {
 	for ( i = 0; i < count; i++ ) {
 		clipHandle_t handle;
 		vec3_t mins, maxs, center;
-		vec3_t boxMins[SIM_TRIGGER_BOXES], boxMaxs[SIM_TRIGGER_BOXES];
+		vec3_t boxMins[SIM_MOVER_BOXES], boxMaxs[SIM_MOVER_BOXES];
 		int boxes, k;
 		if ( ents[i].model[0] != '*' ) continue;
 		handle = CM_InlineModel( atoi( ents[i].model + 1 ) );
 		/* The BSP model header can be several units off the brushes the
 		 * engine actually touches (df_cpma3x-4's pit pad header ends at
-		 * z -751, its brush at -736). Keep each trigger brush box. */
-		boxes = simModelTriggerBoxes( handle, boxMins, boxMaxs, SIM_TRIGGER_BOXES );
+		 * z -751, its brush at -736). Keep each trigger brush box. A
+		 * func_bobbing is a brush model with many brushes (kragle's are
+		 * 29-brush spiral lattices), so take its whole leaf list, not
+		 * the trigger-content subset and not the header. */
+		if ( !strcmp( ents[i].classname, "func_bobbing" ) )
+			boxes = simModelBrushBoxes( handle, boxMins, boxMaxs, SIM_MOVER_BOXES );
+		else
+			boxes = simModelTriggerBoxes( handle, boxMins, boxMaxs, SIM_TRIGGER_BOXES );
 		ClearBounds( mins, maxs );
 		for ( k = 0; k < boxes; k++ ) {
 			AddPointToBounds( boxMins[k], mins, maxs );
@@ -356,6 +473,8 @@ static void simFindGameTriggers( simWorld *w, const simEnt *ents, int count ) {
 			m->height = ents[i].height > 0 ? ents[i].height : 32.0f;
 			m->phase = ents[i].phase;
 			m->axis = ( ents[i].spawnflags & 1 ) ? 1 : ( ents[i].spawnflags & 2 ) ? 2 : 0;
+			Q_strncpyz( m->model, ents[i].model, sizeof( m->model ) );
+			Q_strncpyz( m->targetname, ents[i].targetname, sizeof( m->targetname ) );
 			if ( getenv( "PUFFLING_VERBOSE" ) )
 				Com_Printf( "mover %s: %.0f..%.0f %.0f..%.0f %.0f..%.0f speed %.1f height %.0f axis %d\n",
 					ents[i].model, (double)(m->mins[0]), (double)(m->maxs[0]), (double)(m->mins[1]), (double)(m->maxs[1]),
@@ -372,6 +491,8 @@ static void simFindGameTriggers( simWorld *w, const simEnt *ents, int count ) {
 			}
 			VectorCopy( mins, t->mins );
 			VectorCopy( maxs, t->maxs );
+			Q_strncpyz( t->target, ents[i].target, sizeof( t->target ) );
+			Q_strncpyz( t->model, ents[i].model, sizeof( t->model ) );
 			for ( j = 0; j < count; j++ ) {
 				if ( strcmp( ents[j].targetname, ents[i].target ) ) continue;
 				/* trigger_teleport targets a misc_teleporter_dest (baseq3,
@@ -405,6 +526,8 @@ static void simFindGameTriggers( simWorld *w, const simEnt *ents, int count ) {
 			}
 			VectorCopy( mins, p->mins );
 			VectorCopy( maxs, p->maxs );
+			Q_strncpyz( p->target, ents[i].target, sizeof( p->target ) );
+			Q_strncpyz( p->model, ents[i].model, sizeof( p->model ) );
 			for ( j = 0; j < count; j++ ) {
 				if ( strcmp( ents[j].targetname, ents[i].target ) ) continue;
 				if ( strcmp( ents[j].classname, "target_position" ) ) continue;
@@ -496,10 +619,26 @@ void simLoadWorld( simWorld *w, const char *bspPath ) {
 	simFindTriggers( w, ents, count );
 	simFindGameTriggers( w, ents, count );
 	/* item pickups: the rocket launcher, envirosuit and haste origins,
-	 * dropped to the floor the way the game spawns them */
+	 * dropped to the floor the way the game spawns them. The generic
+	 * list is the whole map's pickup table; the planner reads the three
+	 * named fields. */
 	{
 		int i;
 		for ( i = 0; i < count; i++ ) {
+			vec3_t o;
+			if ( strncmp( ents[i].classname, "item_", 5 )
+				&& strncmp( ents[i].classname, "weapon_", 7 )
+				&& strncmp( ents[i].classname, "ammo_", 5 ) ) continue;
+			if ( w->nItems < ( int )( sizeof( w->items ) / sizeof( w->items[0] ) ) ) {
+				simItem *it = &w->items[w->nItems++];
+				memset( it, 0, sizeof( *it ) );
+				Q_strncpyz( it->classname, ents[i].classname, sizeof( it->classname ) );
+				Q_strncpyz( it->model, ents[i].model, sizeof( it->model ) );
+				simItemOrigin( &ents[i], o );
+				VectorCopy( o, it->origin );
+				it->count = ents[i].count;
+				it->spawnflags = ents[i].spawnflags;
+			}
 			if ( !strcmp( ents[i].classname, "weapon_rocketlauncher" ) ) {
 				simItemOrigin( &ents[i], w->rlOrigin );
 				w->hasRLSpawn = qtrue;
@@ -709,9 +848,11 @@ void simStep( const simWorld *w, simPlayer *p, const simCmd *cmd ) {
 	VectorCopy( p->ps.velocity, preVelocity );
 	preSpeed = simXY( &p->ps );
 	int preEventSeq = p->ps.eventSequence;
+	int moveTimeMs = p->steps * simStepMs;
 	p->lastTeleport = -1;
 	simCandCount = 0;
 	simTracePs = &p->ps;
+	simMoverTimeMs = getenv( "PUFFLING_NO_MOVERS" ) ? -1 : moveTimeMs;
 
 	Pmove( &pm );
 	p->waterlevel = pm.waterlevel;
@@ -721,6 +862,7 @@ void simStep( const simWorld *w, simPlayer *p, const simCmd *cmd ) {
 	if ( pm.waterlevel > 0 ) p->ps.pm_flags |= SIM_PMF_WATER;
 	else p->ps.pm_flags &= ~SIM_PMF_WATER;
 	simTracePs = NULL;
+	simMoverTimeMs = -1;
 	p->steps++;
 	simClassifyStep( p, preOrigin, preVelocity, preSpeed );
 
@@ -780,7 +922,7 @@ void simStep( const simWorld *w, simPlayer *p, const simCmd *cmd ) {
 		trace_t tr;
 		VectorCopy( p->rocketPos, old );
 		VectorMA( p->rocketPos, 0.008f, p->rocketVel, new );
-		simTraceBox( &tr, old, new, vec3_origin, vec3_origin, MASK_PLAYERSOLID );
+		simTraceBoxAt( &tr, old, new, vec3_origin, vec3_origin, MASK_PLAYERSOLID, moveTimeMs );
 		if ( tr.fraction < 1.0f ) {
 			vec3_t dir, kvel, v;
 			float dist, points, knockback, preVz = 0.0f;

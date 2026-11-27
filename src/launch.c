@@ -24,7 +24,7 @@
 #include <string.h>
 #include <math.h>
 
-#define LAUNCH_TICKS 160
+#define LAUNCH_TICKS 320
 #define LAUNCH_NEVER -1
 
 

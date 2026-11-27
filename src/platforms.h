@@ -131,8 +131,11 @@ typedef struct {
 	float hSpeed;           /* speed the distance heuristic divides by */
 	int maxExpand;          /* A* expansion cap */
 	float startSpeed;       /* speed the free windup crosses the line at */
+	float startMargin;      /* how far before the start box a seed may stand */
 	int useNav;
+	int useCache;            /* load a previous build from .cache/platforms */
 	int wallTurns;          /* add the chosen-wall-turn edge (off by default) */
+	int sweepQuick;         /* the report sweep: 8 headings and 3 speeds */
 	float wallRange;        /* farthest wall a turn aims at, units */
 	int wallAims;           /* hit points tried along a face (odd is best) */
 	int verbose;

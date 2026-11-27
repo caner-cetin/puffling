@@ -26,6 +26,7 @@
 #include "verify.h"
 #include "gate.h"
 #include "platforms.h"
+#include "entities.h"
 #include "envelope.h"
 #include "launch.h"
 #include <stdio.h>
@@ -155,7 +156,8 @@ int main( int argc, char **argv ) {
 			"  puffling yaw <bsp> [--from x y z vx vy vz yaw] [--speed V] [--side -1|1]\n"
 			"  puffling gate --course <id> --plan <plan.tas> [--client <engine>] [--out result.json] [--work DIR] [--quick] [--sim-only] [--engine-only]\n"
 			"  puffling view <bsp> [--top F.png] [--side F.png] [--axis x|y] [--slab a b] [--zmin Z] [--zmax Z] [--box x0 y0 x1 y1] [--scale U] [--grid U] [--ruler R] [--csv C]\n"
-			"  puffling platforms <bsp> [--top F.png] [--side F.png] [--json F] [--report F.md] [--sweep] [--route] [--ruler-out R] [--landings F] [--near x y r] [--flights x y r speedIdx] [--verify]\n"
+			"  puffling platforms <bsp> [--top F.png] [--side F.png] [--json F] [--report F.md] [--sweep] [--sweep-quick] [--route] [--ruler-out R] [--landings F] [--near x y r] [--flights x y r speedIdx] [--verify]\n"
+			"  puffling entities <bsp>\n"
 			"  puffling nav <bsp> [--build] [--out ruler.txt] [--field0 F.png] [--field1 F.png] [--zmin Z] [--zmax Z] [--cell U] [--max-gap-speed V] [--max-launch-speed V] [--pads] [--no-hurt] [--movers] [--threads N] [--apex A|measured]\n"
 			"  puffling envelope <bsp> [--route R] [--speed V] [--window W] [--nav-out R] [--launches]\n"
 			"  puffling launch <bsp> --from x y z --yaw Y --to x y z [--radius R] [--min V] [--max V] [--step V] [--spread D] [--jump-ticks N] [--out plan.tas]\n"
@@ -188,6 +190,8 @@ int main( int argc, char **argv ) {
 		return followMain( &w, argc, argv );
 	if ( !strcmp( argv[1], "platforms" ) )
 		return platformsMain( &w, argc, argv );
+	if ( !strcmp( argv[1], "entities" ) )
+		return entitiesMain( &w, argc, argv );
 	if ( !strcmp( argv[1], "envelope" ) )
 		return envelopeMain( &w, argc, argv );
 	if ( !strcmp( argv[1], "windup" ) ) {

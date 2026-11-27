@@ -905,6 +905,19 @@ static void chainCompact( chain *c, const int *kept, int keptN ) {
 	free( map );
 }
 
+/* The node array is the beam's history, not its live size: after a layer
+ * is compacted, release the capacity the earlier, larger layers left. */
+static void chainShrink( chain *c ) {
+	if ( c->capNodes > 4096 && c->nNodes < c->capNodes / 4 ) {
+		int cap = c->nNodes * 2 + 1024;
+		chainNode *nodes = realloc( c->nodes, ( size_t )cap * sizeof( chainNode ) );
+		if ( nodes ) {
+			c->nodes = nodes;
+			c->capNodes = cap;
+		}
+	}
+}
+
 static int chainBest( chain *c, const plan *windup, simPlayer *entry, plan *out,
 	int *outMs, int *outEdges ) {
 	chainNode *root;
@@ -1052,6 +1065,7 @@ static int chainBest( chain *c, const plan *windup, simPlayer *entry, plan *out,
 			}
 			if ( keptN == 0 ) break;
 			chainCompact( c, kept, keptN );
+			chainShrink( c );
 			memcpy( c->cur, c->next, ( size_t )keptN * sizeof( int ) );
 			curCount = keptN;
 			if ( c->partialEdges > 0 && layer + 1 >= c->partialEdges ) {
