@@ -504,7 +504,7 @@ static void writeCfg( const char *work, const tasCourse *course, const plan *pl,
 	static const char *const fixed[] = {
 		"sv_maxclients 1",
 		"g_gametype 0",
-		"name TAS_runner",
+		"name TAS_Cansu",   /* the private runner (AGENTS.md): exported demos carry this name */
 		"model sarge/default",
 		"df_autorecord 0",
 		"cl_autoRecordDemo 0",
