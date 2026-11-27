@@ -318,7 +318,7 @@ do not depend on the thread count. `--no-nav` orders the search by ruler arc
 instead of the Recast field. `--max-cross U` drops states farther than U from
 the ruler. `--goal-box x0 x1 y0 y1 z0 z1` makes a grounded landing in the box
 end a route, so a search to a point before the finish converges;
-`--goal-rl`, `--goal-ammo N` and `--goal-speed V` add conditions to it.
+`--goal-rl`, `--goal-ammo N`, `--goal-speed V` and `--goal-health N` add conditions to it.
 `--h-speed V` must exceed the speed the run reaches, or the heuristic
 overestimates and the search stops early on a poor route. `--stall S`
 stops once the best route has not improved for S seconds. `--fan-speed V`

@@ -172,7 +172,7 @@ int main( int argc, char **argv ) {
 			"  puffling state <bsp> <plan.tas>\n"
 			"  puffling contacts <bsp> <plan.tas> [--ruler R] [--all]\n"
 			"  puffling compare <bsp> <plan.tas> <engine-tas-inputs.csv> [--tolerance U]\n"
-			"  puffling lattice <bsp> [--ruler R] [--time S] [--out plan.tas] [--epsilon E] [--h-speed V] [--bucket B] [--headings N] [--sides] [--tick-cap N] [--walk-hop N] [--max-states N] [--look U] [--no-prestart] [--windup-to x y] [--fan] [--corner-windup] [--windup K] [--prefix plan --cut-from A --cut-step S [--cut-tick N] [--cut-air] [--cut-offset N] [--first-jump]] [--coarse U] [--pads] [--no-nav] [--max-cross U] [--goal-box x0 x1 y0 y1 z0 z1] [--goal-rl] [--goal-ammo N] [--goal-speed V] [--stall S] [--fan-speed V] [--max-launch-speed V] [--crashjunk] [--crash-price MS] [--crash-loss MS_PER_UPS] [--skims]\n"
+			"  puffling lattice <bsp> [--ruler R] [--time S] [--out plan.tas] [--epsilon E] [--h-speed V] [--bucket B] [--headings N] [--sides] [--tick-cap N] [--walk-hop N] [--max-states N] [--look U] [--no-prestart] [--windup-to x y] [--fan] [--corner-windup] [--windup K] [--prefix plan --cut-from A --cut-step S [--cut-tick N] [--cut-air] [--cut-offset N] [--first-jump]] [--coarse U] [--pads] [--no-nav] [--max-cross U] [--goal-box x0 x1 y0 y1 z0 z1] [--goal-rl] [--goal-ammo N] [--goal-speed V] [--goal-health N] [--stall S] [--fan-speed V] [--max-launch-speed V] [--crashjunk] [--crash-price MS] [--crash-loss MS_PER_UPS] [--skims]\n"
 			"  puffling tbeam <bsp> --ruler R [--spawn x y z yaw] [--spawn-vel vx vy vz] [--spawn-jump ms] [--spawn-started step] [--dump-arc A N DIR] [--width N] [--ticks N] [--out plan.tas]\n"
 			"  puffling stitch <bsp> --refs R [--window N] [--from x y z vx vy vz yaw | --from-state FILE] [--out plan.tas]\n"
 			"  puffling follow <bsp> --refs LINE [--refs LINE ...] [--from x y z vx vy vz yaw | --from-state FILE] [--gravity N]\n"
@@ -798,6 +798,7 @@ int main( int argc, char **argv ) {
 			}
 			else if ( !strcmp( argv[i], "--goal-rl" ) ) cfg.goalNeedsRL = qtrue;
 			else if ( !strcmp( argv[i], "--goal-ammo" ) && i + 1 < argc ) cfg.goalAmmo = atoi( argv[++i] );
+			else if ( !strcmp( argv[i], "--goal-health" ) && i + 1 < argc ) cfg.goalHealth = atoi( argv[++i] );
 			else if ( !strcmp( argv[i], "--goal-speed" ) && i + 1 < argc ) cfg.goalSpeed = (float)(atof( argv[++i] ));
 			else if ( !strcmp( argv[i], "--stall" ) && i + 1 < argc ) cfg.stallSeconds = (float)(atof( argv[++i] ));
 			else if ( !strcmp( argv[i], "--fan-speed" ) && i + 1 < argc ) cfg.fanSpeed = (float)(atof( argv[++i] ));

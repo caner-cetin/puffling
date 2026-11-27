@@ -338,6 +338,7 @@ static int latticeAtGoal( const latticeCfg *cfg, const simPlayer *p ) {
 	return cfg->hasGoal && !p->dead && simGrounded( &p->ps )
 		&& ( !cfg->goalNeedsRL || p->hasRL )
 		&& ( cfg->goalAmmo <= 0 || ( p->hasRL && p->ps.ammo[WP_ROCKET_LAUNCHER] >= cfg->goalAmmo ) )
+		&& ( cfg->goalHealth <= 0 || p->ps.stats[STAT_HEALTH] >= cfg->goalHealth )
 		&& ( cfg->goalSpeed <= 0.0f || p->ps.velocity[0] * p->ps.velocity[0]
 			+ p->ps.velocity[1] * p->ps.velocity[1] >= cfg->goalSpeed * cfg->goalSpeed )
 		&& p->ps.origin[0] >= b[0] && p->ps.origin[0] <= b[1]

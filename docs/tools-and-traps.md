@@ -58,6 +58,15 @@ controller in `src/hop.c`). What matters:
 - **Threads.** Each expansion's hop chains roll on the shared pool
   (`PUFFLING_THREADS`, default 8, at most 8) and merge in a fixed order:
   identical plans at any thread count. About 10x the old serial speed.
+- **`--cut-tick` without `--cut-step 1000000` takes several roots.** The
+  first cut is the tick you named; more follow every cut step of ruler
+  arc. With more than one root the lattice only rolls the hop controller
+  from each root ("windup N runs ... ms") and writes the best of those, or
+  nothing when every windup prints `-1 ms`. It never searches. Kragle's 89
+  segment was recorded as "exhausted" this way; searched properly it gave
+  1.7 s. Always pass `--cut-step 1000000` with `--cut-tick`.
+- **`--goal-health N`** adds a health floor to the goal, for handovers
+  before a rocket jump or a stretch of hard landings.
 - **The state key** (`src/latticekey.c`) buckets arc, cross-track, speed,
   heading, vz, grounded, haste, timer, water, the launcher, up to three
   rockets, and health in tens (saturated at 150). Include capabilities

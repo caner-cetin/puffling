@@ -49,6 +49,53 @@ General lesson: when a fast plan fails for a reason that a small change
 fixes (an item a few units away), perturb the prefix, replay the old suffix
 open-loop, find where it leaves the line, and search only from there.
 
+## 89 segment: 1.7 s found, not yet joined to a finish
+
+The earlier "exhausted" 89 searches printed only `-1 ms` windups. That is
+the lattice's multi-root windup mode (see `docs/tools-and-traps.md`); they
+never searched. With `--cut-step 1000000` the segment searches normally.
+
+From `kragle-52144-safe.tas`, cut tick 2081 (the 89 landing), ruler
+`s89-lip-ruler.txt` (its own CSV rows 1,880-3,624 every 20, then `# end`),
+`--no-nav --max-cross 500 --headings 31 --heading-range 40 --jump-modes
+--h-speed 2000 --goal-box 6707 7309 -3520 -3150 3670 3675 --goal-ammo 1
+--goal-health 100 --goal-speed 900`, 15 s: `s89-v900-15.tas` lands on the
+lip at plan row 3,408 at 1,428 ups heading -95 degrees, with the launcher
+and 100 health. The 52,144 ms plan reaches the lip at row 3,623 at
+1,071 ups: **1.72 s earlier and 357 ups faster.** Without `--goal-speed`
+the lip comes at 28,888 ms of moves but at 665 ups heading south-east,
+too slow for the rocket jump. With 1,000 there is no grounded solution.
+The current plan's restart at 89 is visible in its CSV: it lands at
+512 ups, then side-strafes on the ground for 52 rows down to 204 ups
+before the first jump.
+
+The rocket jump from that lip (`arc --prefix s89-v900-15.tas
+--prefix-ticks 3409 --prefix-weapon 5 --prefix-weapon-from 3276 --yaw -96
+--jump1 0 --fire 0`) lands on 77 at (6,927, -6,180) at 1,439 ups, plan
+row 3,664, health 45. The old line passes that point near row 3,985, so it
+is about 2.5 s ahead. Firing later (`--fire 1..10`) moves the landing only
+from y -6,180 to -5,865. Every landing overflies the five smalls, so the
+route has 45 health against the old line's roughly 50 of later landing
+damage.
+
+Every search from that landing finished worse than the current best:
+
+| search | result |
+|---|---|
+| `old3980-ruler`, fan 40, 15 s | 56,576 ms |
+| nav ruler and field, fan 150, 15 s | 57,008 ms |
+| fire-10 landing (-5,865, 1,507 ups), fan 40, 15 s | 57,568 ms |
+| `old3980-ruler`, fan 15, 15 s | no solution, dead end at (5,019, -8,104) |
+
+The blocker is the turn from 55 into the corridor south (x about
+4,300-4,700): at 1,600 ups the searches hit its wall (1,608 to 248 ups at
+(4,686, -8,923)), and the narrow fan cannot turn there at all. The old line
+entered it at 1,493 ups about 200 units further east. Next: a short segment
+search from the 77 landing to a goal box inside the corridor (y about
+-10,000) with `--goal-speed`, then the remainder, each from its own landing.
+The rocket damage could also come down with a fire option that aims behind
+or lower (`arc` fires at pitch 89 only).
+
 ## Earlier health-safe candidates
 
 `build/plans/kragle/lw-late-15.tas`: **60,184 ms in sim**, finished, alive,

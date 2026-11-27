@@ -53,6 +53,9 @@ typedef struct {
 	qboolean goalNeedsRL; /* the goal counts only with the rocket launcher held,
 	                       * for a handover to a rocket jump */
 	int goalAmmo;         /* ...and only with this many rockets or more */
+	int goalHealth;       /* ...and only with this much health or more: the
+	                       * handover before a rocket jump needs the health
+	                       * the rest of the run spends */
 	float goalSpeed;      /* ...and only at this horizontal speed or more: a
 	                       * goal priced by time alone hands over standing */
 	float stallSeconds;  /* stop once the best route has not improved for this

@@ -17,6 +17,9 @@ re-deriving the same facts and re-running the same failed searches.
 - `docs/tools-and-traps.md`: the index conventions, the lattice's flags
   and its heuristic trap, rulers with teleports, splicing, the gate, and the
   claims in older notes that turned out wrong.
+- `docs/research.md`: the published methods behind our failures
+  (chaotic whole-section searches, narrow passages, discarded plans) and
+  the tools they suggest building next.
 - `data/<map>.md`: the current state of a routed map. Kragle's is
   `data/kragle-funrun.md`.
 
