@@ -119,22 +119,26 @@ All in `simStep` (`src/sim.c`). Engine-gated at kragle's lip unless noted.
   --prefix-weapon-from T`).
 - **The missile.** 1000 ups under CPM. It starts at `CalcMuzzlePoint`: the
   snapped origin plus viewheight 26 plus 14 forward, snapped again. Its
-  first position is 50 ms along (`MISSILE_PRESTEP_TIME`). A 3-unit box,
-  `MASK_SHOT`. Refire is 800 ms.
+  first position is 50 ms along (`MISSILE_PRESTEP_TIME`). `fire_rocket`
+  leaves the spawned entity's mins/maxs at zero, so the trace is a point
+  (`MASK_SHOT`). A 3-unit box was the model's earlier assumption; it put
+  the kragle lip explosion 3 units high and low on vertical push. Refire is
+  800 ms.
 - **The impact.** `G_MissileImpact` snaps the impact toward the muzzle with
   `(int)v`, plus one when the muzzle is beyond it. Truncation toward zero
   makes that a move of up to two units on negative axes. This was a
   13.8-ups horizontal error before it was modelled.
 - **The push.** `G_RadiusDamage`: 100 damage over a 120 radius, falling off
-  from the box edge, direction from the explosion to the runner's
-  **unsnapped** origin with 24 added to z, impulse `1000 * kb / 200`, so 500
-  ups point blank. Self-damage is halved after the knockback.
-- **CPM horizontal factor (measured).** The engine's horizontal impulse is
-  1.1273 times id's, with id's vertical kept (`SIM_CPM_KNOCK_XY`). Fitted
-  from three engine-gated lip shots of the same geometry; matches to 0.01
-  ups. A shot of another geometry needs its own gate before this is
-  trusted. The wiki says CPM rockets give "20% more horizontal knockback";
-  the exact code was not found in the QVM.
+  from the entity's linked bounds, direction from the explosion to the
+  runner's **unsnapped** origin with 24 added to z, impulse `1000 * kb / 200`,
+  so 500 ups point blank. The bounds are `absmin/absmax`: the snapped origin
+  plus the view box, expanded by one unit in `SV_LinkEntity`, so a point
+  explosion at the feet still reaches full damage. Self-damage is halved
+  after the knockback.
+- **CPM horizontal factor.** After normalizing the push direction, CPM
+  scales x and y by exactly 1.2 and leaves z (`G_Damage` 131200..131239 of
+  the pinned QVM). The earlier 1.1273 was a fit that compensated for the
+  wrong 3-unit missile box, so it matched one lip geometry only.
 - **Search use.** `arc --fire T` for a single rocket jump.
   `PUFFLING_ROCKETS=jump` fires on each hop's takeoff, aimed behind the
   runner at `PUFFLING_ROCKET_PITCH` (default 70);
@@ -163,10 +167,19 @@ All in `simStep` (`src/sim.c`). Engine-gated at kragle's lip unless noted.
 - **Timer triggers.** Start and finish are zero-length box overlaps after
   the move. The finish adds up to one 8 ms tick between sim and engine.
 - **`trigger_hurt`** kills on overlap. The nav drops floors under it.
-- **Water.** `PM_SetWaterLevel` reads point contents; swimming and water
-  jumps follow. DeFRaG's trigger brushes are flagged translucent water in
-  the BSP; the sim treats all liquid-flagged brushes as possible liquid and
-  skips the tree walk away from them (exact).
+- **Water.** `PM_SetWaterLevel` reads point contents. CPM swimming uses
+  acceleration 5 and caps wish speed at 0.585 of `ps.speed` for waterlevel 1,
+  0.54 for levels 2/3 (QVM `PM_WaterMove` fn@27411, instructions
+  27555..27618). Wading interpolates that scale by `waterlevel/3`, in float
+  arithmetic (`PM_WalkMove` 29206..29250). Water friction subtracts
+  `0.5 * speed * waterlevel * dt`; ground friction applies only at levels
+  0/1 (`PM_Friction` 26043..26049). Deep swimming and bottom contact are
+  engine-confirmed by kragle's finish traces. Shallow caps are QVM-proved,
+  not separately engine-gated. The former VQ3 swim cap/acceleration (0.5/4)
+  caused the last-move differences on the 60.584 s and 61.176 s candidates;
+  the missing deep-water ground-friction guard caused the 62.864 s tail.
+  Liquid-flagged brushes include DeFRaG trigger volumes. The sim caches
+  their bounds and skips point-contents tree walks away from them.
 - **Lava and slime** end the run in the sim.
 
 ## Movers

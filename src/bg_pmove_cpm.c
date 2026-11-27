@@ -234,11 +234,10 @@ static void PM_Friction( void ) {
 
 	drop = 0;
 
-	/* The QVM (PM_Friction fn@25995) has no waterlevel gate around the
-	 * ground block: a wading runner gets the ground drop and the water
-	 * drop. The promode branch halves the water drop (the 0.5 at
-	 * instruction 26127); this copy only ever runs in promode. */
-	if ( pml.walking && !(pml.groundTrace.surfaceFlags & SURF_SLICK) ) {
+	/* QVM PM_Friction fn@25995, instructions 26043..26049: deep water
+	 * skips ground friction even when the runner touches the bottom.
+	 * Shallow water gets both drops; CPM halves the water drop below. */
+	if ( pm->waterlevel <= 1 && pml.walking && !(pml.groundTrace.surfaceFlags & SURF_SLICK) ) {
 		// if getting knocked back, no friction
 		if ( ! (pm->ps->pm_flags & PMF_TIME_KNOCKBACK) ) {
 			control = speed < pm_stopspeed ? pm_stopspeed : speed;
@@ -579,11 +578,15 @@ static void PM_WaterMove( void ) {
 	VectorCopy (wishvel, wishdir);
 	wishspeed = VectorNormalize(wishdir);
 
-	if ( wishspeed > (float)(pm->ps->speed) * pm_swimScale ) {
-		wishspeed = (float)(pm->ps->speed) * pm_swimScale;
+	/* DeFRaG CPM PM_WaterMove (QVM fn@27411, instructions 27555..27618)
+	 * caps shallow swimming at 0.585 of speed, deep swimming at 0.54,
+	 * and accelerates at 5. The VQ3 values are 0.5 and 4. */
+	scale = pm->waterlevel == 1 ? 0.585f : 0.54f;
+	if ( wishspeed > (float)(pm->ps->speed) * scale ) {
+		wishspeed = (float)(pm->ps->speed) * scale;
 	}
 
-	PM_Accelerate (wishdir, wishspeed, pm_wateraccelerate);
+	PM_Accelerate (wishdir, wishspeed, 5.0f);
 
 	// make sure we can go up slopes easily under water
 	if ( pml.groundPlane && DotProduct( pm->ps->velocity, pml.groundTrace.plane.normal ) < 0 ) {
@@ -884,10 +887,11 @@ static void PM_WalkMove( void ) {
 
 	// clamp the speed lower if wading or walking on the bottom
 	if ( pm->waterlevel ) {
-		float	waterScale;
+		float waterScale = (float)(pm->waterlevel) / 3.0f;
+		float swimScale = pm->waterlevel == 1 ? 0.585f : 0.54f;
 
-		waterScale = (float)(pm->waterlevel / 3.0);
-		waterScale = (float)(1.0 - ( 1.0 - (double)(pm_swimScale) ) * (double)(waterScale));
+		/* QVM PM_WalkMove, instructions 29206..29250, all float math. */
+		waterScale = 1.0f - ( 1.0f - swimScale ) * waterScale;
 		if ( wishspeed > (float)(pm->ps->speed) * waterScale ) {
 			wishspeed = (float)(pm->ps->speed) * waterScale;
 		}

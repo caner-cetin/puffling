@@ -5,7 +5,94 @@ are history; several of their claims are wrong (listed at the end of
 `docs/tools-and-traps.md`). CPM 8 ms, gravity 800, rules
 `df19125-cpm-8ms-v1`, BSP checksum `-217289684`. The CPM record is 47.416 s.
 
-## Current health-safe candidates
+## Current best: 52,144 ms, engine-validated
+
+`build/plans/kragle/kragle-52144-safe.tas`: **52,144 ms in sim and engine**,
+finished, alive, minimum health 10. Gate
+`build/gate-kragle-52144-safe/result.json`: `VALIDATION PASS`, 0 divergent
+rows (14 repeated rows), 38 jumps, peak 2,380 ups. It is the old unsafe
+52.744 s line made survivable, not a new route.
+
+Why the 60 s health-safe routes were slow: they detoured to the mega near 55
+(down to 396 ups, about 2.9 s against the old line) and then landed in the
+pool at (2,780, -13,020, 2,212), where water friction took 1,564 ups to 216
+(rows 5,090-5,150 of `lw-late-15.csv`). The old line flies over both at
+1,500-1,700 ups. Its only fault was health: it reaches the rocket with 85,
+takes 50, then +5 +5 from smalls against 5+5+10+10+10+10+5 from landings.
+The large health on the ledge is +15 if the runner is below 100, and the old
+path passes it 3-6 units outside the touch box (x 6,953, the box needs
+6,958 or more). +15 is exactly enough.
+
+Construction, sim only until the final gate:
+
+1. `hp-pert2.tas` (+2 degrees yaw at rows 3,408-3,430) takes the large health
+   and reaches the 77 landing (CSV row 3,880) 7 units and 1 ups off the old
+   line, with health 50 instead of 35.
+2. Append the old plan's rows from 3,881 verbatim (`pert2-old.tas`). The
+   open-loop suffix holds the old line, survives the fatal landing at row
+   5,019 with 10 left, and only diverges into a wall at row ~5,390
+   (-8,100, -13,650), 44 units off in y.
+3. Hand over on the landing before that: `--prefix pert2-old.tas --cut-tick
+   5490 --cut-step 1000000`, ruler `old5270-ruler.txt` (`k52.csv` from row
+   5,270 every 20, clear 510), `--no-nav --max-cross 500 --headings 31
+   --heading-range 40 --jump-modes --h-speed 2600 --stall 40 --goal-box
+   <finish>`. 15 s gave 52,392 ms; 150 s stopped on the stall at 52,144 ms.
+
+Without `--cut-step 1000000` the same command takes three roots and returns
+the hop controller's "windup" rollout (52,792 ms, engine 52,800, also
+`VALIDATION PASS`) instead of searching. A search from the 77 landing itself
+along the old path (`old77-ruler.txt`) gave 61,144 ms: it drifted 100 units
+east near (4,500, -10,000) and slammed. Hand over as late as the open-loop
+suffix stays on the line.
+
+General lesson: when a fast plan fails for a reason that a small change
+fixes (an item a few units away), perturb the prefix, replay the old suffix
+open-loop, find where it leaves the line, and search only from there.
+
+## Earlier health-safe candidates
+
+`build/plans/kragle/lw-late-15.tas`: **60,184 ms in sim**, finished, alive,
+minimum health 35, final health 85. That is 400 ms better than the 60,584 ms
+route. It is a local artifact and **not yet engine-gated**, because live gate
+runs are stalling (see below). Both wall contacts remain: move 3695 at the
+ledge (loss 338) and move 6999 in the last section (loss 1,499, down from
+1,558).
+
+Built by handing over at cut tick 6,793 of `health-mega-finish.tas` along
+`late-ruler.txt`, which samples the plan's own path from CSV row 6,592 to the
+end every 20 rows:
+
+```sh
+PUFFLING_THREADS=3 ./build/release/puffling lattice build/data/kragle-funrun.bsp \
+  --prefix build/plans/kragle/health-mega-finish.tas --cut-tick 6793 \
+  --ruler build/plans/kragle/late-ruler.txt --no-nav --max-cross 500 \
+  --headings 31 --heading-range 40 --jump-modes --h-speed 2000 --stall 40 \
+  --time 15 --goal-box -21121 -20863 -7873 -7423 2751 2945 \
+  --out build/plans/kragle/lw-late-15.tas
+```
+
+Two negatives from the same attempt. `--no-nav` needs a ruler whose first point
+is at the cut: without one the lattice prints only `-1 ms` windups and writes
+no plan. Direct yaw edits fail as well; biasing plan rows 6,601-6,690 by
+2-6 degrees, or rows 6,671-6,690 by 0.5-2, ended every variant unfinished at
+420-432 ups, because an open-loop suffix desyncs from a view-angle change.
+
+Three search outcomes around that cut, sim only:
+
+- cut 6,793 at `--time 180` returned the same 60,184 ms with the same two
+  slams and 1,896 ups lost, so 15 s already reached that frontier. Stop the
+  configuration instead of buying time.
+- cut 6,703 with `late-ruler2.txt` (sampled from CSV row 6,502) over 180 s gave
+  60,264 ms, also two slams: an earlier handover is slightly worse.
+- cut 2,081 at the 89 landing with `seg89-ruler.txt` gave 62,480 ms. Re-deriving
+  the whole remaining route in 15 s cannot match the hand-built suffix.
+- the same cut with a **segment-local** objective (`seg89-launcher-ruler.txt`,
+  rows 1,880-3,457 every 20 and `# end`, `--goal-box 6900 7150 -1750 -1560 3600
+  3800 --goal-ammo 1`, the other flags unchanged) wrote no plan at either
+  budget: 15 s and 180 s both printed only `-1 ms` windups. The 180 s run spent
+  162 s of budget before giving up, so this objective is exhausted rather than
+  under-funded. Both instruments for the 89 segment are now spent; a next
+  attempt needs a different cut, a coarser ruler, or a different goal point.
 
 `build/plans/kragle/health-mega-finish.tas`: **60,584 ms in both sim and
 engine**, alive, minimum health 35, final health 85. Gate:
@@ -13,23 +100,56 @@ engine**, alive, minimum health 35, final health 85. Gate:
 The contact classifier counts two wall contacts: move 3695 at the ledge
 (loss 338) and move 6999 in the last section (loss 1,558).
 
-**Strict validation still fails at tolerance 0.02.** Of 7,691 CSV lines,
-7,687 match. Divergent engine data-row ranges (0-based, header excluded):
-`3626` and `7688..7689`. Row 3626 is the known rocket vz difference of
-0.05 ups, followed by matching rows. The first later mismatch is at
-engine row 7688, x -20828 near the finish: vx/vy differ by 1/2 ups.
-The engine finishes in the same time, but the cause of these last-move
-mismatches has not been established. Do not label this `VALIDATION PASS`.
+Every kragle engine trace recorded so far compares clean: this plan,
+`hp-small-s5-180`, `health-jm-{92,95,98}` (15 s probes and full runs) and
+`hp-s5-98-180`.
+
+### Live re-gate runs are not usable yet
+
+Five fresh native gates of this plan (`build/gate-health-mega-finish-{fix,
+fix2,warm,v4,v5}`) all ended `NO FINISH` after 10-32 repeated engine rows and
+32-33 jumps instead of 46, first diverging near plan move 2,258-2,299. The
+plan sha256 and the generated `tas.cfg` were byte-identical to the recorded
+run, and the first 19 jump takeoff speeds match, so the client's playback
+lost commands rather than the model differing. The recorded trace
+(`build/gate-health-mega-finish`, 12:22Z) is therefore still the engine
+evidence the strict compare above uses. Treat a run with repeated rows as
+unusable evidence, not as a model failure, and retry when the machine is
+idle.
 
 `build/plans/kragle/hp-small-s5-180.tas`: **61,176 ms in both sim and
 engine**, alive, final health 10. Takes large health before the rocket,
 then three additional smalls on 77. Gate:
-`build/gate-hp-small-s5-180/result.json`, also strict FAIL. Its divergent
-engine data rows are `3626` and `7761..7763` (the gate's physical CSV-line
-numbers are 3628 and 7763..7765).
+`build/gate-hp-small-s5-180/result.json`; it also passes the strict compare
+now.
 
 All plans, CSVs, rulers and engine work directories are local artifacts.
 Neither candidate beats the old unsafe 52.744 s model result or the record.
+
+## Physics corrections, 2026-11-27
+
+Four model errors surfaced while chasing the strict mismatches. Each was proved
+from the pinned DeFRaG QVM with `tools/qvm_disasm.py`; the disassembly windows
+are local artifacts under `build/plans/kragle/hs-qvm/`.
+
+- **CPM swimming.** `PM_WaterMove` caps wish speed at 0.585 of `ps.speed` at
+  waterlevel 1 and 0.54 at levels 2/3, and accelerates at 5 (fn@27411,
+  instructions 27555..27618). The model used VQ3's 0.5 and 4.
+- **Wading.** `PM_WalkMove` interpolates the same cap by `waterlevel/3` in
+  float (29206..29250).
+- **Ground friction in deep water.** `PM_Friction` skips the ground drop at
+  waterlevel > 1 (26043..26049); the model applied it on the pool bottom.
+- **Rockets.** `fire_rocket` leaves mins/maxs at zero, so the missile traces as
+  a point; `G_RadiusDamage` measures from the linked, one-unit-expanded
+  `absmin/absmax`; and CPM scales the normalized horizontal push by exactly
+  1.2 (131200..131239). The model had a 3-unit missile box, unexpanded bounds
+  and a fitted 1.1273.
+
+The swimming and friction errors produced the last-move rows of the
+60.584 s, 61.176 s and 62.864-63.600 s traces; the rocket error produced the
+single row after the lip explosion. After the fixes every recorded trace
+compares clean at 0.02, and the simulator's own times are unchanged
+(60,584 / 61,176 / 63,600 / 62,864 / 63,288 ms).
 
 ## Old reference plan
 
@@ -218,16 +338,23 @@ in every new rollout. Start last-section searches from
   --tick-cap 400`. The north-U ruler exhausted in 3.52 s and is the
   wrong route shape for the current prefix. Stop this search, not another
   longer run on the same frontier.
-- 89-to-lip speed attack: `health-89-5-15.tas` reaches a launcher/lip
-  goal with speed >=1,100 at move 3970, slower than the existing lip at
-  move 3825. Used cut 2081, ruler `sec4-rl3-ruler.txt`, no-nav,
-  max-cross 700, headings 5/range 10, jump modes plus walk-hop 1,
-  h-speed 2000, goal ammo 1. A 31-heading probe found no solution in
-  15 s. No new prefix was adopted.
+- 89 segment, plan-sampled ruler (the documented different setup): the
+  segment profile from `diag-mega.csv` rows 1881-3457 climbs 266 -> 1,472 ups
+  and dips to 1,057 before the launcher. Rows 1881-1944 are **grounded** at
+  204-471 ups (z flat 3,112) right after the teleport landing, about 0.5 s
+  spent at walking speed before the first jump at row 1944; rows 3100-3140
+  lose 1,535 -> 873 ups in a ramp redirect that adds vz 832. A lattice cut at
+  move 2081 with `seg89-ruler.txt` (the plan's own path sampled every 30 rows,
+  clear 510) and the usual 31-heading jump-mode fan produced **no plan**: every
+  windup printed -1 ms. Also recorded: the harness itself is healthy, a short
+  fixture gate (`fixtures/cpm/ground-accel.tas --quick`) passes `VALIDATION
+  PASS` under the same load that stalls the 60 s run.
 
 ## Other open items
 
-- The rocket's horizontal factor 1.1273 is measured on lip shots only.
+- The rocket's CPM horizontal scale is exactly 1.2 in the QVM; the old
+  1.1273 fit came from the wrong 3-unit missile box. Both are fixed in
+  `src/sim.c` and confirmed by every kragle engine trace.
 - Section-5 searches stop near epsilon 1.03-1.47; more time or more
   handovers may gain 1-3 s.
 - Groundboosts and rocket jumps in hops need extra rockets, and the extra

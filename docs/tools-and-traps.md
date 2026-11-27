@@ -125,6 +125,25 @@ prefix that reaches the same net:
 On kragle, both splices (t7 into section 4 and the rocket) compared
 identical over 2,000+ rows.
 
+## Repairing a fast plan instead of re-searching it
+
+A fast plan that fails late (death, a missed item, a reset net) is usually
+worth more than any fresh search of the same section. Repair it:
+
+1. Change the prefix as little as the fix needs (kragle: +2 degrees of yaw
+   for 23 rows to take a health item 5 units away).
+2. Append the old plan's remaining rows verbatim and roll out. A small
+   state difference often stays on the old line for hundreds of rows.
+3. Find the first row where the open-loop suffix leaves the line (a slam,
+   a speed drop, a growing position offset).
+4. Hand the lattice the last landing before that row, with a ruler sampled
+   from the old plan's CSV from that point and `--cut-step 1000000`.
+
+On kragle this turned a 52.7 s plan that died into 52,144 ms engine-valid,
+where whole-section searches with the same health had stalled at 60-65 s.
+A search from the first changed landing, 1,500 rows earlier, drifted off
+the line and finished at 61 s.
+
 ## The engine gate
 
 ```
