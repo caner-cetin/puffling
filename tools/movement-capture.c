@@ -32,6 +32,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -55,6 +56,8 @@ typedef struct {
 	int overlay, plain, plate, sparkline;
 	int no_progress, no_minimap, route_strip;
 	int no_look;
+	int no_base;
+	int no_pipe;
 	const char *look;
 	const char *route;
 	const char *from;
@@ -113,6 +116,7 @@ static void usage( void ) {
 		"  --overlay                         hide the HUD and burn the overlay\n"
 		"  --route <ruler>                    course ruler for the progress bar and minimap\n"
 		"  --look <name|path> --no-look       offline grade before the overlay\n"
+		"  --no-base                          do not fill missing textures from OpenArena\n"
 		"  --follow --no-follow --follow-blend <0-1>\n"
 		"  --smooth --no-smooth --smooth-blend <0-1>\n"
 		"  --gun --no-gun --recorded-gun\n"
@@ -121,7 +125,9 @@ static void usage( void ) {
 		"  --sparkline --no-sparkline\n"
 		"  --no-progress --no-minimap --route-strip\n"
 		"  --avi --mjpeg --raw                keep the AVI and skip the encode\n"
-		"  --pipe --pipe-command <cmd>        stream the capture to the encoder\n"
+		"  --pipe --pipe-command <cmd>        stream the capture to the encoder (default)\n"
+		"  --no-pipe                          write raw AVI parts first (about 16 GB for 47 s\n"
+		"                                     at 1080p60), keep them for --from re-encodes\n"
 		"  --from <run-dir>                   reuse a capture, no engine run\n"
 		"  --out <dir>                        copy the AVI or write the mp4 there\n"
 		"  --bitrate <bps>                    video bitrate (0 = 0.2 bits per pixel)\n"
@@ -165,6 +171,26 @@ static int is_file( const char *path ) {
 static int is_dir( const char *path ) {
 	struct stat sb;
 	return path && stat( path, &sb ) == 0 && S_ISDIR( sb.st_mode );
+}
+
+/* Link every pk3 in dir into dest, prefixed so the link sorts as wanted
+ * (the engine loads a game directory's pk3s in name order, later wins). */
+static int link_pk3s( const char *dir, const char *dest, const char *prefix ) {
+	DIR *d = opendir( dir );
+	struct dirent *de;
+	int n = 0;
+	if ( !d ) return 0;
+	while ( ( de = readdir( d ) ) ) {
+		size_t len = strlen( de->d_name );
+		if ( len < 4 || strcasecmp( de->d_name + len - 4, ".pk3" ) ) continue;
+		char *src = xasprintf( "%s/%s", dir, de->d_name );
+		char *link = xasprintf( "%s/%s%s", dest, prefix, de->d_name );
+		if ( symlink( src, link ) == 0 ) n++;
+		free( src );
+		free( link );
+	}
+	closedir( d );
+	return n;
 }
 
 static void mkdir_p( const char *path ) {
@@ -435,6 +461,8 @@ static void parse_args( int argc, char **argv, opts_t *o ) {
 		BOOL( "--no-minimap", o->no_minimap = 1 )
 		BOOL( "--route-strip", o->route_strip = 1 )
 		BOOL( "--no-look", o->no_look = 1 )
+		BOOL( "--no-base", o->no_base = 1 )
+		BOOL( "--no-pipe", o->no_pipe = 1 )
 		BOOL( "--smooth", o->smooth = 1 )
 		BOOL( "--no-smooth", o->no_smooth = 1 )
 		BOOL( "--follow", o->follow = 1 )
@@ -868,6 +896,11 @@ int main( int argc, char **argv ) {
 	if ( !render_only && !pipe_render && !o.from && !o.positional )
 		fail( "Pass a demo (just movement-capture <demo.dm_68> [--vertical --chase]) "
 			"or a run directory to re-encode (--from <run-dir>)." );
+	/* Stream to the encoder by default. Raw AVI parts cost about 16 GB for
+	 * a 47 s demo at 1080p60 and filled the disk mid-capture; the demo is
+	 * deterministic, so it is the re-encode source, not the parts. */
+	if ( !render_only && !pipe_render && !o.from && !o.no_pipe && !o.avi && !o.mjpeg && !o.raw )
+		o.pipe = 1;
 
 	if ( !o.width_set ) o.width = o.vertical ? 1080 : 1920;
 	if ( !o.height_set ) o.height = o.vertical ? 1920 : 1080;
@@ -1002,16 +1035,53 @@ int main( int argc, char **argv ) {
 	}
 	free( samus );
 
+	/* The prepared movement data holds only what the site's courses need:
+	 * a map dropped in as its own pk3 (kragle-funrun) names stock Quake 3
+	 * textures that no pack there carries, and renders as the engine's
+	 * default grid. OpenArena under the same names, with the Q3MIN GPL
+	 * replacements below it, become the base game in this run's home:
+	 * below the mod, so they only fill what defrag lacks. */
+	int have_base = 0;
+	if ( !o.no_base ) {
+		char *base_data = xasprintf( "%s/../gamedata", root );
+		char *oa = xasprintf( "%s/baseoa", base_data );
+		char *compat = xasprintf( "%s/compat", base_data );
+		char *base = xasprintf( "%s/baseoa", work );
+		if ( is_dir( oa ) ) {
+			mkdir_p( base );
+			int n = link_pk3s( compat, base, "000-compat-" );
+			n += link_pk3s( oa, base, "" );
+			have_base = n > 0;
+			/* tools/capture-compat.shader: aliases for stock names that
+			 * OpenArena lacks (kragle's sky), loose under base/scripts */
+			char *shader = xasprintf( "%s/tools/capture-compat.shader", root );
+			if ( have_base && is_file( shader ) ) {
+				char *scripts = xasprintf( "%s/scripts", base );
+				char *link = xasprintf( "%s/capture-compat.shader", scripts );
+				mkdir_p( scripts );
+				if ( symlink( shader, link ) != 0 && errno != EEXIST )
+					fail( "cannot link %s: %s", link, strerror( errno ) );
+				free( scripts );
+				free( link );
+			}
+			free( shader );
+			fprintf( stderr, "movement-capture: base game from %s (%d pk3s)\n", base_data, n );
+		}
+		free( base_data );
+		free( oa );
+		free( compat );
+		free( base );
+	}
+
 	char *videos = xasprintf( "%s/videos", game );
 	mkdir_p( videos );
 	char *out_mp4 = xasprintf( "%s/%s.mp4", videos, name );
 
 	char *look_path = NULL;
 	if ( !o.no_look ) {
-		/* Pipe mode runs the look inside the recording loop, where a slow
-		 * preset can stall the engine's writes. Leave it to the AVI and
-		 * re-encode path unless the caller asks for it. */
-		const char *want = o.look ? o.look : ( o.overlay && !o.pipe ? "clean" : NULL );
+		/* In pipe mode the look runs inside the recording loop; a slow
+		 * preset only slows the capture, the engine waits for the pipe */
+		const char *want = o.look ? o.look : ( o.overlay ? "clean" : NULL );
 		if ( want ) {
 			char *looks_dir = xasprintf( "%s/tools/looks", root );
 			if ( want[0] == '/' || strchr( want, '/' ) ) {
@@ -1060,7 +1130,7 @@ int main( int argc, char **argv ) {
 	ARG( engine );
 	ARG( "+set" ); ARG( "fs_basepath" ); ARG( movement_data );
 	ARG( "+set" ); ARG( "fs_homepath" ); ARG( work );
-	ARG( "+set" ); ARG( "fs_basegame" ); ARG( "defrag" );
+	ARG( "+set" ); ARG( "fs_basegame" ); ARG( have_base ? "baseoa" : "defrag" );
 	ARG( "+set" ); ARG( "fs_game" ); ARG( "defrag" );
 	ARG( "+set" ); ARG( "net_enabled" ); ARG( "0" );
 	ARG( "+set" ); ARG( "cl_renderer" ); ARG( "opengl" );

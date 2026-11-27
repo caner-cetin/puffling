@@ -453,11 +453,22 @@ searches (`search.c`, `hop.c`, `lattice.c`, `tbeam.c`, `dp.c`, `ruler.c`,
 ## Recording
 
 `just movement-capture <demo.dm_68>` records a demo with the vendored
-client's own AVI capture, burns the overlay and writes an mp4 with
-VideoToolbox. `just movement-reencode <run-dir>` reuses the AVI parts when
-only the overlay changes, and `just movement-render-frame <run-dir> <n>`
-composites one frame. The tool lives in `tools/movement-capture.c` and
-`tools/movement-render.c`; it has no site dependency.
+client's own capture, burns the overlay and writes an mp4 with
+VideoToolbox. Frames stream from the engine straight into the encoder
+(`--pipe`, the default): a 47 s demo at 1080p60 takes about 30-50 s and
+writes only the mp4 (about 150 MB). `--no-pipe` (or `--avi`, `--mjpeg`,
+`--raw`) writes raw AVI parts first, about 16 GB for the same demo, which
+`just movement-reencode <run-dir>` and `just movement-render-frame
+<run-dir> <n>` reuse. The demo is deterministic, so capturing it again is
+the usual way to change the overlay.
+
+Each capture run gets OpenArena (`../gamedata/baseoa`, with the Q3MIN GPL
+replacements below it) as its base game, under the `defrag` mod, so a map
+dropped in as its own pk3 still finds the stock Quake 3 texture names it
+uses; without it kragle-funrun rendered as the engine's default grid.
+`tools/capture-compat.shader` aliases names OpenArena lacks (kragle's sky).
+`--no-base` turns this off. The tool lives in `tools/movement-capture.c`
+and `tools/movement-render.c`; it has no site dependency.
 
 The demos it plays come from the private TAS runner,
 `arena/tools/movement-tas.ts`, which stays in the nobility repository
