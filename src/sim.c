@@ -144,14 +144,102 @@ static void simClassifyStep( simPlayer *p, const vec3_t preOrigin, const vec3_t 
 
 /* ---- pmove glue: the world through the same calls qagame makes ---- */
 
+/* func_bobbing is a brush entity in the engine, so SV_Trace clips its
+ * brush model. The sim's world trace did not, and the notes' "the pmove
+ * never collides with them" was this gap. The current model is the brush
+ * box shifted by the bob phase at the sim's own clock. */
+static int simNowSteps;
+
+static void simMoverOffset( const simMover *m, int steps, vec3_t ofs ) {
+	float t = ( float )steps * ( float )simStepMs * 0.001f;
+	float v = sinf( t * m->speed + m->phase ) * m->height;
+	VectorClear( ofs );
+	ofs[m->axis] = v;
+}
+
+static float simSweepBox( const vec3_t start, const vec3_t end,
+	const vec3_t emin, const vec3_t emax, vec3_t normal, qboolean *startsolid ) {
+	float t0 = 0.0f, t1 = 1.0f;
+	int i, axis = -1;
+	*startsolid = qfalse;
+	for ( i = 0; i < 3; i++ ) {
+		float d = end[i] - start[i];
+		float a, b;
+		if ( start[i] >= emin[i] && start[i] <= emax[i] ) {
+			/* inside this slab at the start */
+		}
+		if ( fabsf( d ) < 1.0e-6f ) {
+			if ( start[i] < emin[i] || start[i] > emax[i] ) return 2.0f;
+			continue;
+		}
+		a = ( emin[i] - start[i] ) / d;
+		b = ( emax[i] - start[i] ) / d;
+		if ( a > b ) { float t = a; a = b; b = t; }
+		if ( a > t0 ) { t0 = a; axis = i; }
+		if ( b < t1 ) t1 = b;
+		if ( t0 > t1 ) return 2.0f;
+	}
+	if ( axis < 0 ) {
+		VectorClear( normal );
+		*startsolid = qtrue;
+		return 0.0f;
+	}
+	normal[0] = normal[1] = normal[2] = 0.0f;
+	normal[axis] = ( end[axis] - start[axis] ) > 0.0f ? -1.0f : 1.0f;
+	return t0;
+}
+
+static float simMoverClip( const simWorld *w, const vec3_t start, const vec3_t end,
+	const vec3_t mins, const vec3_t maxs, vec3_t normal, qboolean *startsolid ) {
+	float best = 2.0f;
+	if ( !w ) return best;
+	int i, b;
+	for ( i = 0; i < w->nMovers; i++ ) {
+		const simMover *m = &w->movers[i];
+		vec3_t ofs, emin, emax, n;
+		qboolean ss;
+		float t;
+		simMoverOffset( m, simNowSteps, ofs );
+		for ( b = 0; b < ( m->boxCount > 0 ? m->boxCount : 1 ); b++ ) {
+			const vec3_t *bmn = m->boxCount > 0 ? &m->boxMins[b] : &m->mins;
+			const vec3_t *bmx = m->boxCount > 0 ? &m->boxMaxs[b] : &m->maxs;
+			int k;
+			for ( k = 0; k < 3; k++ ) {
+				emin[k] = ( *bmn )[k] + ofs[k] - maxs[k];
+				emax[k] = ( *bmx )[k] + ofs[k] - mins[k];
+			}
+			t = simSweepBox( start, end, emin, emax, n, &ss );
+			if ( t < best ) {
+				best = t;
+				VectorCopy( n, normal );
+				*startsolid = ss;
+			}
+		}
+	}
+	return best;
+}
+
 static void simTrace( trace_t *results, const vec3_t start, const vec3_t mins, const vec3_t maxs,
 	const vec3_t end, int passEntityNum, int contentMask ) {
+	vec3_t mnormal = { 0, 0, 0 };
+	qboolean mstart = qfalse;
+	float mfrac;
 	( void )passEntityNum;
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wcast-qual"
 	/* CM_BoxTrace's mins/maxs are not const, but it only reads them. */
 	CM_BoxTrace( results, start, end, ( float * )mins, ( float * )maxs, 0, contentMask, qfalse );
 #pragma clang diagnostic pop
+	mfrac = simMoverClip( s_world, start, end, mins, maxs, mnormal, &mstart );
+	if ( mfrac < results->fraction ) {
+		results->fraction = mfrac;
+		results->startsolid = mstart;
+		VectorCopy( mnormal, results->plane.normal );
+		results->endpos[0] = start[0] + mfrac * ( end[0] - start[0] );
+		results->endpos[1] = start[1] + mfrac * ( end[1] - start[1] );
+		results->endpos[2] = start[2] + mfrac * ( end[2] - start[2] );
+		results->contents = CONTENTS_SOLID;
+	}
 	/* sv_world.c marks the hit after CM_BoxTrace; pmove reads entityNum */
 	results->entityNum = results->fraction != 1.0f ? ENTITYNUM_WORLD : ENTITYNUM_NONE;
 	simRecordContact( results );
@@ -164,11 +252,24 @@ static int simPointContents( const vec3_t point, int passEntityNum ) {
 
 void simTraceBox( trace_t *tr, const vec3_t start, const vec3_t end,
 	const vec3_t mins, const vec3_t maxs, int mask ) {
+	vec3_t mnormal = { 0, 0, 0 };
+	qboolean mstart = qfalse;
+	float mfrac;
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wcast-qual"
 	/* CM_BoxTrace's mins/maxs are not const, but it only reads them. */
 	CM_BoxTrace( tr, start, end, ( float * )mins, ( float * )maxs, 0, mask, qfalse );
 #pragma clang diagnostic pop
+	mfrac = simMoverClip( s_world, start, end, mins, maxs, mnormal, &mstart );
+	if ( mfrac < tr->fraction ) {
+		tr->fraction = mfrac;
+		tr->startsolid = mstart;
+		VectorCopy( mnormal, tr->plane.normal );
+		tr->endpos[0] = start[0] + mfrac * ( end[0] - start[0] );
+		tr->endpos[1] = start[1] + mfrac * ( end[1] - start[1] );
+		tr->endpos[2] = start[2] + mfrac * ( end[2] - start[2] );
+		tr->contents = CONTENTS_SOLID;
+	}
 	tr->entityNum = tr->fraction != 1.0f ? ENTITYNUM_WORLD : ENTITYNUM_NONE;
 }
 
@@ -714,6 +815,7 @@ void simStep( const simWorld *w, simPlayer *p, const simCmd *cmd ) {
 	p->lastTeleport = -1;
 	simCandCount = 0;
 	simTracePs = &p->ps;
+	simNowSteps = p->steps;
 
 	Pmove( &pm );
 	p->waterlevel = pm.waterlevel;
