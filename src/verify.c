@@ -45,7 +45,7 @@ void simRunPlan( const simWorld *w, const plan *pl, simPlayer *p,
 	states = malloc( (unsigned long)(cap) * sizeof( *states ) );
 	capture( &states[count++], p );
 	if ( csv )
-		fprintf( csv, "time,row,x,y,z,vx,vy,vz,forward,right,jump,yaw\n" );
+		fprintf( csv, "time,row,x,y,z,vx,vy,vz,forward,right,jump,yaw,health\n" );
 	for ( i = 0; i < pl->count; i++ ) {
 		const planRow *r = &pl->rows[i];
 		for ( t = 0; t < r->ticks; t++ ) {
@@ -59,10 +59,10 @@ void simRunPlan( const simWorld *w, const plan *pl, simPlayer *p,
 			}
 			capture( &states[count], p );
 			if ( csv )
-				fprintf( csv, "%d,%d,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%d,%d,%d,%.3f\n",
+				fprintf( csv, "%d,%d,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%d,%d,%d,%.3f,%d\n",
 					count * simStepMs, i, (double)(states[count].x), (double)(states[count].y), (double)(states[count].z),
 					(double)(states[count].vx), (double)(states[count].vy), (double)(states[count].vz),
-					cmd.forward, cmd.right, cmd.up, (double)(cmd.yaw) );
+					cmd.forward, cmd.right, cmd.up, (double)(cmd.yaw), p->ps.stats[STAT_HEALTH] );
 			count++;
 		}
 		if ( p->dead ) break;

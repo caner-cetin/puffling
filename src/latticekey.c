@@ -45,5 +45,13 @@ uint64_t latticeStateKey( float s, float cross, const simPlayer *p, float bucket
 		int ammo = p->hasRL ? p->ps.ammo[WP_ROCKET_LAUNCHER] : 0;
 		k |= ( uint64_t )( ammo > 3 ? 3 : ammo < 0 ? 0 : ammo ) << 8;
 	}
+	/* and so is health, in tens (bits 10-13): falls take 5 or 10 and a
+	 * self rocket 50, and a runner at 5 dies at the next hard landing.
+	 * Without it a cheaper, nearly dead state took the bucket and the
+	 * kragle route died at a 978-ups landing in the engine */
+	{
+		int health = p->ps.stats[STAT_HEALTH] / 10;
+		k |= ( uint64_t )( health > 15 ? 15 : health < 0 ? 0 : health ) << 10;
+	}
 	return k;
 }

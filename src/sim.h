@@ -87,7 +87,14 @@ typedef struct {
 	simMover movers[8];
 	int nMovers;
 	vec3_t rlOrigins[8];       /* weapon_rocketlauncher pickups; kragle has three */
+	int rlCount[8];            /* ammo each gives: the entity's count, else 10 */
+	int rlRespawnMs[8];        /* the entity's wait, else g_weaponRespawn's 5 s;
+	                            * -1 never */
 	int nRL;
+	/* item_health* pickups: the item's own quantity decides the cap (5
+	 * and 100 go to 200, the rest to 100); count overrides the amount */
+	struct { vec3_t origin; int quantity, amount, respawnMs; } healths[16];
+	int nHealth;
 	vec3_t enviroOrigin;      /* item_enviro pickup, if any */
 	qboolean hasEnviroSpawn;
 	vec3_t hasteOrigins[8];   /* item_haste pickups (cpm_1 has four) */
@@ -108,7 +115,10 @@ typedef struct {
 	                         * The nav's pad flights read it to know which
 	                         * destination the game really sent the runner to. */
 	int hasteMask;          /* item_haste pickups touched, bit i = world haste i */
-	int rlMask;             /* weapon_rocketlauncher pickups taken, bit i = world RL i */
+	int rlNext[8];          /* step each launcher is back from its respawn; 0 = there */
+	int healthNext[16];     /* the same for each health item */
+	int healthMs;           /* ClientTimerActions' residual: health over 100
+	                         * decays one point a second */
 	int waterlevel, watertype; /* the pmove's PM_SetWaterLevel result; the
 	                            * search key must not merge a swimmer with
 	                            * the same position and speed in air */

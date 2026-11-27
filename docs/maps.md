@@ -42,9 +42,9 @@ That makes them shortcuts too:
   entirely (13 s).
 - **Falling into the current section's own net** is how a section ends on
   many maps: the net's destination is the next section's start.
-- **The landing state is fixed:** position, 400 ups along the destination
-  yaw, the view yaw, `pm_time` 160. So the time to reach a net is the only
-  thing a prefix contributes, and everything after it can be spliced.
+- **The movement state is fixed:** position, 400 ups along the destination
+  yaw, the view yaw, `pm_time` 160. Health, ammo and item respawn timers
+  carry over. Check them when splicing a tail, together with mover phase.
 
 For each net write down: its trigger boxes, its destination, which section
 it resets, and which earlier floors could fall or jump into it. A fall

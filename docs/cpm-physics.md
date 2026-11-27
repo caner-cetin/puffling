@@ -59,9 +59,8 @@ keeps a straight line while gaining.
 - **Pre-press.** Pressing jump during the descent and holding it through the
   landing jumps on the first grounded move, with no friction move. The hop
   controller does this (`hopAirPress`). Engine-gated at landings up to 804
-  ups down and 1,677 ups across. **Open:** at 978 ups down and 2,016 across
-  the engine applied friction and did not jump (kragle, see
-  `data/kragle-funrun.md`).
+  ups down and 1,677 ups across. The apparent failure at 978 down and 2,016
+  across on kragle was death from fall damage, not a jump-timing exception.
 - **Double jump.** A jump within 400 ms of the previous one adds 100 ups.
   Off a ramp or a step while still rising, the 270 is added to the current
   vz, so ramp doubles reach 800+ ups up (kragle 44: vz 412 then 830).
@@ -91,8 +90,9 @@ up to 200 ms of frictionless ground acceleration. Not a search action yet.
 A teleporter sets the origin to the destination plus one unit up, the
 velocity to 400 along the destination's yaw, the view yaw to it, and
 `pm_time` 160 with `PMF_TIME_KNOCKBACK`. Everything after a teleport
-depends only on that fixed state and the clock (movers). That makes a
-teleport an exact splice point; see `docs/tools-and-traps.md`.
+depends on that fixed movement state and the clock (movers). Health, ammo
+and item respawn state carry over. Check them after each splice; see
+`docs/tools-and-traps.md`.
 
 ## Overbounces
 
@@ -111,8 +111,9 @@ All in `simStep` (`src/sim.c`). Engine-gated at kragle's lip unless noted.
 - **Pickup.** `BG_PlayerTouchesItem`: the origin within x -50..+44 and y, z
   within 36 of the item. Each `weapon_rocketlauncher` gives its `count` as
   ammo, and touching one while already holding the launcher still adds the
-  ammo (`Pickup_Weapon`, `Add_Ammo`). The sim keeps a bitmask of launchers
-  taken. **The extra-pickup ammo is unverified** in the engine.
+  ammo (`Pickup_Weapon`, `Add_Ammo`, cap 200). Each item respawns after its
+  entity's `wait` seconds, default 5 for weapons; `wait -1` disables respawn.
+  **The extra-pickup ammo is unverified** in the engine.
 - **Weapon switch.** The plan carries a weapon column; `PM_Weapon` runs the
   drop and raise delay. Select the launcher early (`arc --prefix-weapon 5
   --prefix-weapon-from T`).
@@ -141,6 +142,22 @@ All in `simStep` (`src/sim.c`). Engine-gated at kragle's lip unless noted.
 
 ## Items, triggers and hazards
 
+- **Health.** `simPlacePlayer` spawns at 125 with maximum 100.
+  `ClientTimerActions` decays excess health by 1 per second, including the
+  settle moves. `simStep` applies 5 for `EV_FALL_MEDIUM`, 10 for
+  `EV_FALL_FAR`. Rocket self-damage is half the integer radius damage,
+  truncated and at least 1; knockback uses the integer damage before halving.
+  At health <= 0 the sim ends the rollout. Kragle's old 52,744 ms plan dies
+  at move 5,220, matching the engine. Replaying `PM_DEAD` at that move
+  reproduces the engine's friction and extra 20-ups-per-move slowdown.
+- **Health items.** The normal/small/large/mega quantities are 25/5/50/100.
+  Small and mega are grabbable below twice max health and cap there (200);
+  normal and large are grabbable below max and cap there (100). Entity
+  `count` overrides the amount, not the grab rule. Touch bounds are the same
+  as weapons. Entity `wait` overrides the default 35-second respawn;
+  kragle's health and launchers use `wait 1`. The item rules follow id's
+  `BG_CanItemBeGrabbed`, `Pickup_Health` and `Touch_Item`; new pickup routes
+  still need an engine gate. `rollout --csv` appends a `health` column.
 - **Haste.** `ps.speed` 416. Its duration is the item's `count`; kragle's
   are 999 s, so it lasts the run. Check the count on every map.
 - **Timer triggers.** Start and finish are zero-length box overlaps after

@@ -59,10 +59,10 @@ controller in `src/hop.c`). What matters:
   (`PUFFLING_THREADS`, default 8, at most 8) and merge in a fixed order:
   identical plans at any thread count. About 10x the old serial speed.
 - **The state key** (`src/latticekey.c`) buckets arc, cross-track, speed,
-  heading, vz, grounded, haste, timer, water, the launcher and up to three
-  rockets. Anything that changes what a state can do later must be in the
-  key, or a cheaper state without it wins the bucket (the launcher was
-  missing, so searches that needed the rocket never kept one).
+  heading, vz, grounded, haste, timer, water, the launcher, up to three
+  rockets, and health in tens (saturated at 150). Include capabilities
+  needed later, or a cheaper state without them wins the bucket (the
+  launcher was missing, so searches that needed the rocket never kept one).
 - **Fan width.** `--headings 31 --heading-range 150` explores widely. A
   narrow fan (`--headings 1..5 --heading-range 10`) follows the ruler
   closely and threads small targets such as item pickups that the wide fan
@@ -116,9 +116,11 @@ prefix that reaches the same net:
 1. Find the teleport row in both plans' rollout CSVs (the position jumps).
 2. New plan = the new prefix's rows `0..T_new` plus the old plan's rows
    from `T_old + 1`.
-3. Roll it out and compare every row after the teleport with the old plan
-   shifted by `T_old - T_new`. They must be identical. Movers are the only
-   thing that can break it (the shift changes their phase).
+3. Roll it out and compare the movement rows after the teleport with the
+   old plan shifted by `T_old - T_new`. Check health and inventory
+   separately: they carry over, as do item respawn timers. Movers depend on
+   the shifted clock. Identical teleport movement does not imply identical
+   survival or future pickups.
 
 On kragle, both splices (t7 into section 4 and the rocket) compared
 identical over 2,000+ rows.

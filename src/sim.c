@@ -321,6 +321,8 @@ typedef struct {
 	float angle;
 	int spawnflags;
 	int damage;
+	int count;
+	float wait;             /* items: respawn seconds; 0 = the default, -1 never */
 	float speed, height, phase;   /* func_bobbing: cycle seconds, amplitude, offset */
 } simEnt;
 
@@ -357,6 +359,8 @@ static void simParseBlock( const char *block, simEnt *e ) {
 		else if ( !strcmp( key, "yaw" ) ) e->angle = (float)(atof( value ));
 		else if ( !strcmp( key, "spawnflags" ) ) e->spawnflags = atoi( value );
 		else if ( !strcmp( key, "dmg" ) ) e->damage = atoi( value );
+		else if ( !strcmp( key, "count" ) ) e->count = atoi( value );
+		else if ( !strcmp( key, "wait" ) ) e->wait = (float)(atof( value ));
 		else if ( !strcmp( key, "speed" ) ) e->speed = (float)(atof( value ));
 		else if ( !strcmp( key, "height" ) ) e->height = (float)(atof( value ));
 		else if ( !strcmp( key, "phase" ) ) e->phase = (float)(atof( value ));
@@ -390,6 +394,21 @@ static void simItemOrigin( const simEnt *e, vec3_t out ) {
 	CM_BoxTrace( &tr, out, dest, ( float * )mins, ( float * )maxs, 0, MASK_SOLID, qfalse );
 #pragma clang diagnostic pop
 	if ( !tr.startsolid ) VectorCopy( tr.endpos, out );
+}
+
+/* Touch_Item's respawn: a nonzero wait overrides the item's default, and
+ * -1 never respawns. Kragle's items all say wait 1. */
+static int simItemRespawnMs( const simEnt *e, int defaultSeconds ) {
+	if ( e->wait < 0.0f ) return -1;
+	return ( int )( ( e->wait > 0.0f ? e->wait : (float)(defaultSeconds) ) * 1000.0f );
+}
+
+/* G_Damage on the runner: the health drops and at zero the runner dies
+ * (player_die, pm_type PM_DEAD: no input, PM_DeadMove's extra friction).
+ * The sim ends the run there, which is what the search needs. */
+static void simTakeDamage( simPlayer *p, int take ) {
+	p->ps.stats[STAT_HEALTH] -= take;
+	if ( p->ps.stats[STAT_HEALTH] <= 0 ) p->dead = qtrue;
 }
 
 /* Fill world->start/finish from a trigger_multiple whose target is a
@@ -637,7 +656,19 @@ void simLoadWorld( simWorld *w, const char *bspPath ) {
 		for ( i = 0; i < count; i++ ) {
 			if ( !strcmp( ents[i].classname, "weapon_rocketlauncher" ) && w->nRL < 8 ) {
 				simItemOrigin( &ents[i], w->rlOrigins[w->nRL] );
+				w->rlCount[w->nRL] = ents[i].count ? ents[i].count : 10;
+				w->rlRespawnMs[w->nRL] = simItemRespawnMs( &ents[i], 5 );
 				w->nRL++;
+			} else if ( !strncmp( ents[i].classname, "item_health", 11 ) && w->nHealth < 16 ) {
+				/* g_items.c: small 5, plain 25, large 50, mega 100 */
+				const char *kind = ents[i].classname + 11;
+				int q = !strcmp( kind, "_small" ) ? 5 : !strcmp( kind, "_large" ) ? 50
+					: !strcmp( kind, "_mega" ) ? 100 : 25;
+				simItemOrigin( &ents[i], w->healths[w->nHealth].origin );
+				w->healths[w->nHealth].quantity = q;
+				w->healths[w->nHealth].amount = ents[i].count ? ents[i].count : q;
+				w->healths[w->nHealth].respawnMs = simItemRespawnMs( &ents[i], 35 );
+				w->nHealth++;
 			} else if ( !strcmp( ents[i].classname, "item_enviro" ) ) {
 				simItemOrigin( &ents[i], w->enviroOrigin );
 				w->hasEnviroSpawn = qtrue;
@@ -756,7 +787,9 @@ void simPlacePlayer( const simWorld *w, simPlayer *p, const vec3_t origin, float
 	VectorSet( p->ps.velocity, 0, 0, 0 );
 	p->ps.speed = 320;
 	p->ps.gravity = simGravity;
-	p->ps.stats[STAT_HEALTH] = 100;
+	/* ClientSpawn: max health 100 plus 25 */
+	p->ps.stats[STAT_HEALTH] = 125;
+	p->ps.stats[STAT_MAX_HEALTH] = 100;
 	p->ps.commandTime = 0;
 	p->ps.viewangles[PITCH] = 0;
 	p->ps.viewangles[YAW] = yaw;
@@ -873,15 +906,41 @@ void simStep( const simWorld *w, simPlayer *p, const simCmd *cmd ) {
 	 * three launchers are count 1 each, 128 units apart in one row: one
 	 * pickup was all the sim allowed, so every later fire had no ammo. */
 	for ( i = 0; i < w->nRL; i++ ) {
-		if ( p->rlMask & ( 1 << i ) ) continue;
+		if ( p->rlNext[i] < 0 || p->rlNext[i] > p->steps ) continue;
 		if ( !simTouchesItem( p->ps.origin, w->rlOrigins[i] ) ) continue;
-		p->rlMask |= 1 << i;
+		p->rlNext[i] = w->rlRespawnMs[i] < 0 ? -1 : p->steps + w->rlRespawnMs[i] / simStepMs;
 		/* PM_Weapon's change check needs the STAT_WEAPONS bit before it
 		 * will switch */
 		p->ps.stats[STAT_WEAPONS] |= ( 1 << WP_ROCKET_LAUNCHER );
-		p->ps.ammo[WP_ROCKET_LAUNCHER] = p->hasRL ? p->ps.ammo[WP_ROCKET_LAUNCHER] + 1 : 1;
+		p->ps.ammo[WP_ROCKET_LAUNCHER] = ( p->hasRL ? p->ps.ammo[WP_ROCKET_LAUNCHER] : 0 ) + w->rlCount[i];
 		if ( p->ps.ammo[WP_ROCKET_LAUNCHER] > 200 ) p->ps.ammo[WP_ROCKET_LAUNCHER] = 200;
 		p->hasRL = qtrue;
+	}
+	/* health: BG_CanItemBeGrabbed and Pickup_Health. Small and mega go
+	 * to twice the max, the rest only while under it */
+	for ( i = 0; i < w->nHealth; i++ ) {
+		int q = w->healths[i].quantity, cap = ( q == 5 || q == 100 ) ? 200 : 100;
+		if ( p->healthNext[i] < 0 || p->healthNext[i] > p->steps ) continue;
+		if ( p->ps.stats[STAT_HEALTH] >= cap ) continue;
+		if ( !simTouchesItem( p->ps.origin, w->healths[i].origin ) ) continue;
+		p->healthNext[i] = w->healths[i].respawnMs < 0 ? -1 : p->steps + w->healths[i].respawnMs / simStepMs;
+		p->ps.stats[STAT_HEALTH] += w->healths[i].amount;
+		if ( p->ps.stats[STAT_HEALTH] > cap ) p->ps.stats[STAT_HEALTH] = cap;
+	}
+	/* ClientEvents: falling damage, 5 for EV_FALL_MEDIUM and 10 for
+	 * EV_FALL_FAR. The kragle runner died this way at a 978-ups landing
+	 * after a rocket jump's 50: the engine then ran PM_DeadMove (friction
+	 * plus 20 ups a move) and ignored the jump the sim took. */
+	for ( i = preEventSeq; i < p->ps.eventSequence; i++ ) {
+		int ev = p->ps.events[i & ( MAX_PS_EVENTS - 1 )];
+		if ( ev == EV_FALL_FAR ) simTakeDamage( p, 10 );
+		else if ( ev == EV_FALL_MEDIUM ) simTakeDamage( p, 5 );
+	}
+	/* ClientTimerActions: over the max, one point a second */
+	p->healthMs += simStepMs;
+	while ( p->healthMs >= 1000 ) {
+		p->healthMs -= 1000;
+		if ( p->ps.stats[STAT_HEALTH] > p->ps.stats[STAT_MAX_HEALTH] ) p->ps.stats[STAT_HEALTH]--;
 	}
 	if ( w->hasEnviroSpawn && !p->hasEnviro && simTouchesItem( p->ps.origin, w->enviroOrigin ) )
 		p->hasEnviro = qtrue;
@@ -1003,8 +1062,13 @@ void simStep( const simWorld *w, simPlayer *p, const simCmd *cmd ) {
 			dist = VectorLength( v );
 			points = 100.0f * ( 1.0f - dist / 120.0f );
 			if ( points > 0 ) {
-				knockback = points;
+				/* G_RadiusDamage hands G_Damage (int)points: the knockback
+				 * is that integer, and the runner takes half of it
+				 * ("always give half damage if hurting self", at least 1) */
+				int damage = ( int )points, take = ( int )( (float)(damage) * 0.5f );
+				knockback = ( float )damage;
 				if ( knockback > 200.0f ) knockback = 200.0f;
+				simTakeDamage( p, take < 1 ? 1 : take );
 				VectorSubtract( body, old, dir );
 				dir[2] += 24.0f;
 				VectorNormalize( dir );
