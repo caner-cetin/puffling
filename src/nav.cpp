@@ -199,7 +199,7 @@ EdgeSpan outEdges( const navGraph *g, int a ) {
  * all navWriteRuler needs to print a launch or teleport annotation
  * without rebuilding the whole edge store.
  */
-const uint32_t kNavCacheFormat = 3;
+const uint32_t kNavCacheFormat = 4;
 const uint32_t kNavAlgorithm = 2;   /* 2: ramp sites fly both jump ticks */
 const char kNavMagic[8] = { 'T', 'A', 'S', 'N', 'A', 'V', '0', '1' };
 

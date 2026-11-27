@@ -17,23 +17,30 @@ trace from z 3260 stops at **3225**, the mover top 3201 plus the 24-unit
 box. The same probe at that x/y without the mover fix reaches the world
 floor at **-1448**. The sim collision is real.
 
-## Engine verification blocker
+## Engine verification
 
-The QVM's `placeplayer` usage is `x y z p y r v0 v1 v2`. It places the
-body but leaves `ps.gravity` at 0; the game reports "invalid player
-gravity 0" and the body is not a normal simulated player. `setviewpos`
-takes `x y z yaw`, moves the view, and the body respawns at the map's own
-spawn (measured at -536,-8380,3097 after a place at -896,-8380,3400).
-There is no current gate command that starts a normal player on a mover,
-so the engine side is the **exact blocker**. A plan that reaches the
-mover from the map spawn, or a server-side trace console command, is
-needed before the mover collision can be gated.
+The TAS client has a `tas_trace x0 y0 z0 x1 y1 z1` server command that
+calls `SV_Trace` with the player box. At mover `*7` it prints:
+
+    frac 0.0537 end -896.000 -8380.000 3246.031 normal 0 0 1
+    entity 86 contents 1 startsolid 0
+
+Entity 86 is the `func_bobbing` brush, contents 1 is solid, and the end
+is the mover top plus the 24-unit box. The sim's trace at its own clock
+stops at 3225; the 21-unit difference is the bob phase between the sim
+clock and the engine's `level.time`, not a collision gap. The brush
+entity collision is verified on both sides.
+
+Placing a normal simulated **player** on a mover is still a separate
+gate blocker: `placeplayer` leaves `ps.gravity` at 0, and `setviewpos`
+moves the view while the body respawns at the map spawn. A plan that
+reaches the mover from the spawn is still needed for a player-level gate.
 
 ## Graph gaps
 
-- The platform graph has no mover-top floors. `platforms --movers` still
-  says 0 boardable because the tops sit 336 to 724 units above the static
-  floors near them.
+- The nav and platform caches are rebuilt with format 4/3 so their
+  `standAt`/`simTraceBox` floors include the mover tops. The old caches
+  predate the brush-entity trace and must not be used.
 - The water volume is in the pmove (`PM_WaterMove` works; the *7 fall
   stalls at z 3361 in water) but not in the platform graph's floors, so
   the route search never enters or leaves the water.

@@ -19,7 +19,7 @@
 #include <sys/types.h>
 
 #define PLAT_CACHE_MAGIC 0x504c415443414348ULL   /* "PLATCACH" */
-#define PLAT_CACHE_FORMAT 2
+#define PLAT_CACHE_FORMAT 3
 
 typedef struct {
 	uint64_t magic;
@@ -54,7 +54,7 @@ static unsigned long long fnv1a( const char *s ) {
 
 static void cacheKey( const simWorld *w, const platParams *p, int sweep, char *out, size_t n ) {
 	snprintf( out, n,
-		"v2 checksum=%d cell=%.6f k=%.6f turn=%.6f walls=%d range=%.6f aims=%d nav=%d sweep=%d headings=%d speeds=%d modes=%d",
+		"v3 checksum=%d cell=%.6f k=%.6f turn=%.6f walls=%d range=%.6f aims=%d nav=%d sweep=%d headings=%d speeds=%d modes=%d",
 		w->checksum, (double)p->cell, (double)p->k, (double)p->turnAccel,
 		p->wallTurns, (double)p->wallRange, p->wallAims, p->useNav, sweep,
 		platFlightHeadings(), platSpeedCount(), platModeCount() );
