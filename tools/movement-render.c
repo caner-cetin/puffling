@@ -277,25 +277,40 @@ static int parse_finish( char *log ) {
 
 /* DeFRaG's timer runs inside the qagame QVM, which a replaying client does
  * not have; what reaches the client is the timer's state in
- * playerState.stats[12], and it changes exactly when the run starts and
- * again when it stops. Zeroing on the first movement instead counts the
- * pre-start windup, seconds of it, and the overlay then reads longer than
- * the run. The stat's bit 8 (0x100) only appears on a real stop, so the
- * official print stays the fallback for captures that never toggle. */
+ * playerState.stats[12]. It changes when the run starts, but also at every
+ * checkpoint (kragle's t2 sets 16 at the 89 teleport: 6 becomes 22), so
+ * only a toggle of the finish bit is a stop: value 8, the bit the engine's
+ * record adapter reads (ioq3 sv_defrag.c DF_FINISH_BIT). Taking any change
+ * as the finish froze the timer, the speed and the sparkline at the
+ * checkpoint. A return to the pre-start value is a reset (death, kill or
+ * respawn clear the timer), and the next change starts the run again. */
+#define TIMER_FINISH_BIT 8
 static void timer_marks( const stats_t *st, int *start, int *finish ) {
-	int base = st->rows[0].timerstat;
+	int idle = st->rows[0].timerstat;
 	*start = -1;
 	*finish = -1;
 	for ( size_t i = 1; i < st->n; i++ ) {
-		if ( st->rows[i].timerstat == base ) continue;
+		int v = st->rows[i].timerstat;
 		if ( *start < 0 ) {
-			*start = (int)i;
-			base = st->rows[i].timerstat;
-		} else {
+			if ( v != idle ) *start = (int)i;
+			continue;
+		}
+		if ( v == idle ) {
+			*start = -1;
+			continue;
+		}
+		if ( ( v & TIMER_FINISH_BIT ) != ( st->rows[*start].timerstat & TIMER_FINISH_BIT ) ) {
 			*finish = (int)i;
 			return;
 		}
 	}
+}
+
+/* A row-to-row move longer than any 8-16 ms of running is a teleport or a
+ * respawn: the trail must not draw a line across the map for it. */
+static int stats_jump( const stats_t *st, size_t i ) {
+	double dx = st->rows[i + 1].x - st->rows[i].x, dy = st->rows[i + 1].y - st->rows[i].y;
+	return dx * dx + dy * dy > 400.0 * 400.0;
 }
 
 static void stats_overlay_state( stats_t *st, int official_ms ) {
@@ -304,9 +319,9 @@ static void stats_overlay_state( stats_t *st, int official_ms ) {
 		for ( size_t i = 0; i < st->n; i++ )
 			if ( st->rows[i].speed > 1 ) { st->start = (int)i; break; }
 	if ( st->finish < 0 ) {
-		int baseline = st->rows[0].timerstat & 256;
+		int baseline = st->rows[0].timerstat & TIMER_FINISH_BIT;
 		for ( size_t i = 0; i < st->n; i++ )
-			if ( ( st->rows[i].timerstat & 256 ) != baseline ) { st->finish = (int)i; break; }
+			if ( ( st->rows[i].timerstat & TIMER_FINISH_BIT ) != baseline ) { st->finish = (int)i; break; }
 	}
 	if ( st->finish < 0 && st->start >= 0 && official_ms >= 0 ) {
 		int t0 = st->rows[st->start].realtime;
@@ -2283,6 +2298,7 @@ typedef struct {
 	int pipe_in;
 	struct rstream *in;
 	FILE *stats_file;
+	const char *log_path;   /* pipe mode: native.log for the official finish */
 	const char *stats_path;
 	buf_t pcm;
 	size_t pcm_chunks;
@@ -2546,6 +2562,7 @@ static void draw_minimap( frame_t *f, const ctx_t *c, size_t row ) {
 		/* no course line: the whole recorded trail is the map */
 		for ( size_t i = start; i + 1 <= row; i++ ) {
 			int x0, y0, x1, y1;
+			if ( stats_jump( st, i ) ) continue;
 			map_pt( &m, st->rows[i].x, st->rows[i].y, &x0, &y0 );
 			map_pt( &m, st->rows[i + 1].x, st->rows[i + 1].y, &x1, &y1 );
 			thick_line( f, x0, y0, x1, y1, 2, 255, 255, 255, 150 );
@@ -2557,6 +2574,7 @@ static void draw_minimap( frame_t *f, const ctx_t *c, size_t row ) {
 		size_t from = row > start + 60 ? row - 60 : start;
 		for ( size_t i = from; i < row; i++ ) {
 			int x0, y0, x1, y1;
+			if ( stats_jump( st, i ) ) continue;
 			map_pt( &m, st->rows[i].x, st->rows[i].y, &x0, &y0 );
 			map_pt( &m, st->rows[i + 1].x, st->rows[i + 1].y, &x1, &y1 );
 			thick_line( f, x0, y0, x1, y1, 2, 255, 176, 0, 220 );
@@ -2643,7 +2661,25 @@ static void stats_push( ctx_t *c, const char *line ) {
 		while ( d < -180 ) d += 360;
 		st->turn[st->n - 1] = d;
 	}
-	stats_overlay_state( st, -1 );
+	/* the engine logs the official time when the timer stops; once the
+	 * finish row is here, read it so the frozen timer is the official
+	 * value, not the 60 fps frame times (up to a frame off). Re-read on
+	 * later rows until the line lands. */
+	if ( c->official_ms < 0 && c->log_path && st->finish >= 0 && st->finish < (int)st->n ) {
+		FILE *lf = fopen( c->log_path, "rb" );
+		if ( lf ) {
+			fseek( lf, 0, SEEK_END );
+			long n = ftell( lf );
+			fseek( lf, 0, SEEK_SET );
+			char *log = xmalloc( (size_t)n + 1 );
+			if ( fread( log, 1, (size_t)n, lf ) != (size_t)n ) n = 0;
+			log[n] = 0;
+			fclose( lf );
+			c->official_ms = parse_finish( log );
+			free( log );
+		}
+	}
+	stats_overlay_state( st, c->official_ms );
 	if ( c->route.n ) stats_project( st, &c->route );
 }
 
@@ -3118,6 +3154,8 @@ int render_run( const render_opts_t *o ) {
 	c.plain = o->plain;
 	c.frame_dump = o->frame_dump;
 	c.pipe_in = o->pipe_in;
+	c.log_path = o->log;
+	if ( o->run_ms > 0 ) c.official_ms = o->run_ms;
 	c.bitrate = o->bitrate;
 	const char *run_dir = o->run_dir ? o->run_dir : "";
 	const char *font_arg = o->font;

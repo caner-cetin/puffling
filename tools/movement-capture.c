@@ -74,6 +74,8 @@ typedef struct {
 	int avi, mjpeg, raw;
 	int pipe;
 	const char *pipe_command;
+	const char *log;
+	int run_ms;
 	int frame_dump;
 	long long frame_arg;
 	int quiet, no_audio;
@@ -126,6 +128,8 @@ static void usage( void ) {
 		"  --no-progress --no-minimap --route-strip\n"
 		"  --avi --mjpeg --raw                keep the AVI and skip the encode\n"
 		"  --pipe --pipe-command <cmd>        stream the capture to the encoder (default)\n"
+		"  --run-ms <ms>                      the run time, for the progress bar while streaming\n"
+		"                                     (read from a TAS_Cansu-<course>-<ms> demo name)\n"
 		"  --no-pipe                          write raw AVI parts first (about 16 GB for 47 s\n"
 		"                                     at 1080p60), keep them for --from re-encodes\n"
 		"  --from <run-dir>                   reuse a capture, no engine run\n"
@@ -532,6 +536,10 @@ static void parse_args( int argc, char **argv, opts_t *o ) {
 			o->max_yaw_rate = parse_int( "max-yaw-rate", take_value( name, inline_value, &i, argc, argv ), 0, 2000 );
 			continue;
 		}
+		if ( !strcmp( name, "--run-ms" ) ) {
+			o->run_ms = parse_int( "run-ms", take_value( name, inline_value, &i, argc, argv ), 1, 3600000 );
+			continue;
+		}
 		if ( !strcmp( name, "--bitrate" ) ) {
 			o->bitrate = parse_ll( "bitrate", take_value( name, inline_value, &i, argc, argv ), 100000, 200000000 );
 			continue;
@@ -550,6 +558,7 @@ static void parse_args( int argc, char **argv, opts_t *o ) {
 		STR( "--follow-blend", o->follow_blend )
 		STR( "--font", o->font )
 		STR( "--stats", o->stats )
+		STR( "--log", o->log )
 #undef BOOL
 #undef STR
 		fail( "unknown option %s", arg );
@@ -666,6 +675,9 @@ static void write_capture_cfg( const char *path, const opts_t *o, const char *na
 	}
 	if ( o->overlay ) {
 		fprintf( f, "%s", "set cg_draw2D 0\n" );
+		/* the client draws console notify lines itself, past cg_draw2D:
+		 * the finish print sat under the overlay's progress bar */
+		fprintf( f, "%s", "set con_notifytime 0\n" );
 		fprintf( f, "%s", "set cg_drawCrosshair 0\n" );
 		fprintf( f, "%s", "set df_drawSpeed 0\n" );
 		fprintf( f, "%s", "set df_drawBesttime 0\n" );
@@ -797,7 +809,7 @@ static void sb_arg_int( sb_t *b, long long v ) {
 }
 
 static char *pipe_command( const opts_t *o, const char *stats, const char *out,
-	const char *route, const char *look, const char *font ) {
+	const char *route, const char *look, const char *font, const char *log ) {
 	char *self = self_path();
 	sb_t b = { 0 };
 	sb_arg( &b, self );
@@ -806,6 +818,14 @@ static char *pipe_command( const opts_t *o, const char *stats, const char *out,
 	sb_arg( &b, stats );
 	sb_arg( &b, "--out" );
 	sb_arg( &b, out );
+	if ( log ) {
+		sb_arg( &b, "--log" );
+		sb_arg( &b, log );
+	}
+	if ( o->run_ms > 0 ) {
+		sb_arg( &b, "--run-ms" );
+		sb_arg_int( &b, o->run_ms );
+	}
 	if ( o->plain || !o->overlay ) sb_arg( &b, "--plain" );
 	if ( !o->plate ) sb_arg( &b, "--no-plate" );
 	if ( !o->sparkline ) sb_arg( &b, "--no-sparkline" );
@@ -855,6 +875,8 @@ static void fill_render( render_opts_t *r, const opts_t *o, const char *run_dir,
 	r->frame_dump = o->frame_dump;
 	r->frame_arg = o->frame_arg;
 	r->pipe_in = o->pipe && o->stats;
+	r->log = o->log;
+	r->run_ms = o->run_ms;
 }
 
 /* ------------------------------------------------------------------ main */
@@ -999,6 +1021,18 @@ int main( int argc, char **argv ) {
 		fail( "Capture needs a .dm_<protocol> demo file." );
 	demo_packets( demo_path );
 	char *name = demo_name( demo_path );
+	/* A streamed capture only learns the run time at the finish, and the
+	 * timer-driven progress bar needs it from the first frame. Exported
+	 * TAS demos carry it in their name: TAS_Cansu-<course>-<ms>. */
+	if ( o.run_ms <= 0 ) {
+		const char *base = strrchr( demo_path, '/' );
+		base = base ? base + 1 : demo_path;
+		const char *dash = strrchr( base, '-' );
+		if ( !strncmp( base, "TAS_Cansu-", 10 ) && dash && isdigit( (unsigned char)dash[1] ) ) {
+			int ms = atoi( dash + 1 );
+			if ( ms > 0 && ms < 3600000 ) o.run_ms = ms;
+		}
+	}
 	const char *ext = strrchr( o.positional, '.' );
 
 	const char *gamedata = getenv( "PUFFLING_GAMEDATA" );
@@ -1114,7 +1148,7 @@ int main( int argc, char **argv ) {
 	char *log_path = xasprintf( "%s/native.log", work );
 	char *pipe_cmd = o.pipe_command ? xstrdup( o.pipe_command ) : NULL;
 	if ( o.pipe && !pipe_cmd )
-		pipe_cmd = pipe_command( &o, stats_path, out_mp4, route_path, look_path, font );
+		pipe_cmd = pipe_command( &o, stats_path, out_mp4, route_path, look_path, font, log_path );
 
 	write_capture_cfg( cfg_path, &o, name, raw_frames, force_railgun, o.fov, pipe_cmd );
 

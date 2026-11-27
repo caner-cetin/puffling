@@ -11,6 +11,11 @@ typedef struct {
 	/* pipe mode reads the engine's video-pipe stream on stdin instead */
 	int pipe_in;
 	const char *stats;
+	/* pipe mode: the engine's native.log, read for the official finish
+	 * once the timer stops */
+	const char *log;
+	/* the run time when known before the finish (0 = unknown) */
+	int run_ms;
 
 	const char *out;
 	const char *font;
