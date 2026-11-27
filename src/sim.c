@@ -148,7 +148,7 @@ static void simClassifyStep( simPlayer *p, const vec3_t preOrigin, const vec3_t 
  * brush model. The sim's world trace did not, and the notes' "the pmove
  * never collides with them" was this gap. The current model is the brush
  * box shifted by the bob phase at the sim's own clock. */
-static int simNowSteps;
+static _Thread_local int simNowSteps;
 
 static void simMoverOffset( const simMover *m, int steps, vec3_t ofs ) {
 	float t = ( float )steps * ( float )simStepMs * 0.001f;
@@ -256,8 +256,29 @@ static void simTrace( trace_t *results, const vec3_t start, const vec3_t mins, c
 	simRecordContact( results );
 }
 
+/* The liquid brushes' bounds. CM_PointContents walks the whole tree and
+ * was a third of the kragle lattice: PM_SetWaterLevel asks twice a move
+ * and the lava check once, and the map has one small pool. Away from
+ * every liquid brush the answer has no liquid bit, and those callers read
+ * nothing else (PM_CheckWaterJump's solid test runs only in water). */
+#define SIM_LIQUID_MAX 256
+static vec3_t simLiquidMins[SIM_LIQUID_MAX], simLiquidMaxs[SIM_LIQUID_MAX];
+static int simLiquidCount = -1;   /* -1: too many, always ask the tree */
+
+int simNearLiquid( const vec3_t point ) {
+	int i;
+	if ( simLiquidCount < 0 ) return 1;
+	for ( i = 0; i < simLiquidCount; i++ )
+		if ( point[0] >= simLiquidMins[i][0] - 1.0f && point[0] <= simLiquidMaxs[i][0] + 1.0f
+			&& point[1] >= simLiquidMins[i][1] - 1.0f && point[1] <= simLiquidMaxs[i][1] + 1.0f
+			&& point[2] >= simLiquidMins[i][2] - 1.0f && point[2] <= simLiquidMaxs[i][2] + 1.0f )
+			return 1;
+	return 0;
+}
+
 static int simPointContents( const vec3_t point, int passEntityNum ) {
 	( void ) passEntityNum;
+	if ( !simNearLiquid( point ) ) return 0;
 	return CM_PointContents( point, 0 );
 }
 
@@ -579,6 +600,7 @@ void simLoadWorld( simWorld *w, const char *bspPath ) {
 	}
 
 	CM_LoadMap( bspPath, qfalse, &w->checksum );
+	simLiquidCount = simLiquidBoxes( simLiquidMins, simLiquidMaxs, SIM_LIQUID_MAX );
 
 	es = CM_EntityString();
 	copy = strdup( es );
@@ -881,13 +903,18 @@ void simStep( const simWorld *w, simPlayer *p, const simCmd *cmd ) {
 	if ( fired && p->hasRL && p->ps.weapon == WP_ROCKET_LAUNCHER && !p->rocketInFlight ) {
 		vec3_t forward, muzzle;
 		AngleVectors( p->ps.viewangles, forward, NULL, NULL );
-		VectorCopy( p->ps.origin, muzzle );
+		/* CalcMuzzlePoint starts from s.pos.trBase, which
+		 * BG_PlayerStateToEntityState has already snapped */
+		muzzle[0] = ( float )( int )p->ps.origin[0];
+		muzzle[1] = ( float )( int )p->ps.origin[1];
+		muzzle[2] = ( float )( int )p->ps.origin[2];
 		muzzle[2] += ( float )p->ps.viewheight;
 		VectorMA( muzzle, 14.0f, forward, muzzle );   /* CalcMuzzlePoint */
 		muzzle[0] = ( float )( int )muzzle[0];          /* SnapVector */
 		muzzle[1] = ( float )( int )muzzle[1];
 		muzzle[2] = ( float )( int )muzzle[2];
 		VectorCopy( muzzle, p->rocketPos );
+		VectorCopy( muzzle, p->rocketStart );
 		/* df_promode's fire_rocket uses 1000 ups (the QVM reads
 		 * df_promode at instruction 6919 and branches to 1000). */
 		VectorScale( forward, 1000.0f, p->rocketVel );
@@ -942,12 +969,26 @@ void simStep( const simWorld *w, simPlayer *p, const simCmd *cmd ) {
 			vec3_t dir, kvel, v;
 			float dist, points, knockback, preVz = 0.0f;
 			int ax;
+			vec3_t body;
 			VectorCopy( tr.endpos, old );
+			/* G_MissileImpact snaps the impact toward the missile's
+			 * trBase before G_RadiusDamage: (int)v, plus one when the
+			 * base is beyond it. (int) truncates toward zero, so on a
+			 * negative axis the "+1" moves up to two units, not one.
+			 * The kragle lip rocket's 13.8 ups horizontal miss was this
+			 * snap: the engine's blast sat 1.3 units north of the sim's */
+			for ( ax = 0; ax < 3; ax++ ) {
+				if ( p->rocketStart[ax] <= old[ax] ) old[ax] = ( float )( int )old[ax];
+				else old[ax] = ( float )( int )old[ax] + 1.0f;
+			}
+			/* G_RadiusDamage measures from r.currentOrigin, the
+			 * snapped entity origin, not the player state's */
+			for ( ax = 0; ax < 3; ax++ ) body[ax] = ( float )( int )p->ps.origin[ax];
 			/* the distance from the explosion to the runner's
 			 * bounding box edge, not center (G_RadiusDamage) */
 			for ( ax = 0; ax < 3; ax++ ) {
-				float bmin = p->ps.origin[ax] + playerMins[ax];
-				float bmax = p->ps.origin[ax] + playerMaxs[ax];
+				float bmin = body[ax] + playerMins[ax];
+				float bmax = body[ax] + playerMaxs[ax];
 				if ( old[ax] < bmin ) v[ax] = bmin - old[ax];
 				else if ( old[ax] > bmax ) v[ax] = old[ax] - bmax;
 				else v[ax] = 0;
@@ -957,7 +998,7 @@ void simStep( const simWorld *w, simPlayer *p, const simCmd *cmd ) {
 			if ( points > 0 ) {
 				knockback = points;
 				if ( knockback > 200.0f ) knockback = 200.0f;
-				VectorSubtract( p->ps.origin, old, dir );
+				VectorSubtract( body, old, dir );
 				dir[2] += 24.0f;
 				VectorNormalize( dir );
 				VectorScale( dir, 1000.0f * knockback / 200.0f, kvel );
@@ -1056,7 +1097,7 @@ void simStep( const simWorld *w, simPlayer *p, const simCmd *cmd ) {
 	/* death: lava or slime. DeFRaG kills on touch; the optimizer must
 	 * see the run end here, even though no damage math runs in the sim. */
 	{
-		int contents = CM_PointContents( p->ps.origin, 0 );
+		int contents = simNearLiquid( p->ps.origin ) ? CM_PointContents( p->ps.origin, 0 ) : 0;
 		if ( contents & ( CONTENTS_LAVA | CONTENTS_SLIME ) )
 			p->dead = qtrue;
 	}

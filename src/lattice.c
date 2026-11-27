@@ -21,6 +21,8 @@
 #include "stitch.h"
 #include "search.h"
 #include "nav.h"
+#include "par.h"
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -284,6 +286,98 @@ static void inconsFree( latticeIncons *l ) {
 /* airborne, descending, no walkable landing within the next 0.48 s: a
  * hop chain that reaches this state cannot continue, and the void would
  * otherwise feed the search forever */
+/* ---- one expansion's hop chains, rolled in parallel ----
+ * Every (heading, side, jump mode) chain of an expansion depends only on
+ * the expanded state, so the workers roll them into their own slots and
+ * the merge below then runs the serial insertion logic over the slots in
+ * the original loop order. The result does not depend on the thread
+ * count or on timing. */
+typedef struct {
+	simPlayer state;
+	int edgeSlams;       /* slams over the chain so far */
+	float edgeLoss;
+	float s, cross;      /* the state's ruler projection */
+} latticeHopOut;
+
+typedef struct {
+	int heading, side, jumpMode;
+	int count;           /* hops kept: the chain stops where the serial loop broke */
+	latticeHopOut *hops;
+} latticeTask;
+
+typedef struct {
+	const simWorld *w;
+	const refPoint *refs;
+	const float *arc;
+	int refCount;
+	const latticeCfg *cfg;
+	const simPlayer *from;
+	const float *offsets;
+	int maxHops, tickCap;
+	latticeTask *tasks;
+	int taskCount;
+	atomic_int next;
+} latticeRollCtx;
+
+static int latticeStranded( const simWorld *w, const simPlayer *p );
+
+/* --stall: true once the best has stood for cfg->stallSeconds. The clock
+ * starts at the first solution and restarts at every improvement. */
+static int latticeStalled( const latticeCfg *cfg, int64_t best, long long *seen, double *since ) {
+	if ( cfg->stallSeconds <= 0.0f || best < 0 ) return 0;
+	if ( *seen < 0 || best < *seen ) {
+		*seen = best;
+		*since = nowMs();
+		return 0;
+	}
+	return nowMs() - *since > (double)(cfg->stallSeconds) * 1000.0;
+}
+
+static int latticeAtGoal( const latticeCfg *cfg, const simPlayer *p ) {
+	const float *b = cfg->goalBox;
+	return cfg->hasGoal && !p->dead && simGrounded( &p->ps )
+		&& p->ps.origin[0] >= b[0] && p->ps.origin[0] <= b[1]
+		&& p->ps.origin[1] >= b[2] && p->ps.origin[1] <= b[3]
+		&& p->ps.origin[2] >= b[4] && p->ps.origin[2] <= b[5];
+}
+
+static void latticeRollTask( latticeRollCtx *c, latticeTask *t ) {
+	simPlayer child = *c->from;
+	int hc, edgeSlams = 0;
+	float edgeLoss = 0.0f;
+	t->count = 0;
+	for ( hc = 1; hc <= c->maxHops; hc++ ) {
+		int tookOff = 0, used, seg = 0;
+		int prevSteps = child.steps;
+		latticeHopOut *o;
+		used = hopGraphRollMode( c->w, c->refs, c->arc, c->refCount, c->cfg->look, &child,
+			c->offsets[t->heading], t->side, t->jumpMode,
+			t->jumpMode == HOP_JUMP_WALK ? c->cfg->walkHop : c->tickCap, NULL, &tookOff );
+		edgeSlams += hopGraphSlamCount();
+		edgeLoss += hopGraphSlamLoss();
+		if ( used <= 0 || child.dead ) break;
+		if ( child.steps <= prevSteps ) break;
+		if ( latticeStranded( c->w, &child ) ) break;
+		if ( c->cfg->crashJunk && edgeSlams > 0 ) break;
+		o = &t->hops[t->count++];
+		o->state = child;
+		o->edgeSlams = edgeSlams;
+		o->edgeLoss = edgeLoss;
+		o->s = stitchProjectLine( c->refs, c->arc, c->refCount, &seg, child.ps.origin, &o->cross );
+		if ( child.finished || latticeAtGoal( c->cfg, &child ) ) break;
+	}
+}
+
+static void latticeRollRange( void *ctx, int tid, int from, int to ) {
+	latticeRollCtx *c = ( latticeRollCtx * )ctx;
+	int k;
+	( void )tid; ( void )from; ( void )to;
+	/* one range per worker; the tasks are handed out one at a time, since
+	 * a walk hop costs 24 ticks and a fall can cost 1,200 */
+	while ( ( k = atomic_fetch_add( &c->next, 1 ) ) < c->taskCount )
+		latticeRollTask( c, &c->tasks[k] );
+}
+
 static int latticeStranded( const simWorld *w, const simPlayer *p ) {
 	vec3_t n;
 	if ( simGrounded( &p->ps ) ) return 0;
@@ -597,6 +691,12 @@ int runLattice( const simWorld *w, const char *ruler, const latticeCfg *cfg, pla
 	latticeHeap heap;
 	latticeIncons incons;
 	latticeHeur H;
+	latticeTask *rollTasks = NULL;
+	latticeHopOut *rollHops = NULL;
+	latticeRollCtx rollCtx;
+	parPool *rollPool = NULL;
+	int traceExpand = getenv( "PUFFLING_TRACE_EXPAND" ) != NULL;
+	int traceLattice = getenv( "PUFFLING_LATTICE_TRACE" ) != NULL;
 	uint32_t rootNode;
 	int64_t best = -1;
 	int64_t bestCost = -1;   /* g of the best finish (time + slam price) */
@@ -611,7 +711,9 @@ int runLattice( const simWorld *w, const char *ruler, const latticeCfg *cfg, pla
 	uint32_t seq = 0;
 	uint32_t expansions = 0;
 	float frontierArc = -1.0f;
-	int frontierOnly = 0;
+	int frontierOnly = 0, goalHit = 0;
+	long long passBest = -1;
+	double improvedMs = 0.0;
 	simPlayer frontier;
 	/* the edge that reached the frontier, so a search without a finish can
 	 * still write how far it got (PUFFLING_LATTICE_FRONTIER) */
@@ -637,7 +739,9 @@ int runLattice( const simWorld *w, const char *ruler, const latticeCfg *cfg, pla
 		latticeWindupTo[1] = cfg->windupTo[1];
 	}
 
+	stitchNavFieldOff = 1;
 	refCount = stitchLoadLine( ruler, w, &refs );
+	stitchNavFieldOff = 0;
 	if ( refCount <= 0 ) {
 		fprintf( stderr, "lattice: cannot load ruler %s\n", ruler );
 		return -1;
@@ -893,7 +997,7 @@ int runLattice( const simWorld *w, const char *ruler, const latticeCfg *cfg, pla
 		if ( cfg->maxLaunchSpeed > 0.0f ) np.maxLaunchSpeed = cfg->maxLaunchSpeed;
 		else if ( stitchNavMaxLaunch > 0.0f ) np.maxLaunchSpeed = stitchNavMaxLaunch;
 		np.pads = ( cfg->pads || stitchNavPads ) ? qtrue : qfalse;
-		nav = navOpen( w, w->name, &np );
+		nav = cfg->noNav ? NULL : navOpen( w, w->name, &np );
 		if ( nav && navLegs( nav ) >= 2 ) {
 			H.nav = nav;
 			if ( w->hasStart ) {
@@ -963,6 +1067,27 @@ int runLattice( const simWorld *w, const char *ruler, const latticeCfg *cfg, pla
 		}
 	}
 
+	{
+		/* the per-expansion slots: every (heading, side, jump mode)
+		 * chain, maxHops states each */
+		int capTasks = headingCount * sideCount * jmCount, k;
+		rollTasks = calloc( ( size_t )capTasks, sizeof( *rollTasks ) );
+		rollHops = calloc( ( size_t )capTasks * ( size_t )maxHops, sizeof( *rollHops ) );
+		for ( k = 0; k < capTasks; k++ ) rollTasks[k].hops = rollHops + ( size_t )k * ( size_t )maxHops;
+		memset( &rollCtx, 0, sizeof( rollCtx ) );
+		rollCtx.w = w;
+		rollCtx.refs = refs;
+		rollCtx.arc = arc;
+		rollCtx.refCount = refCount;
+		rollCtx.cfg = cfg;
+		rollCtx.offsets = offsets;
+		rollCtx.maxHops = maxHops;
+		rollCtx.tickCap = tickCap;
+		rollCtx.tasks = rollTasks;
+		hopPrepare( w );
+		rollPool = parShared();
+		printf( "lattice: %d threads roll each expansion's %d hop chains\n", parThreads( rollPool ), capTasks );
+	}
 	eps = (double)(cfg->weight);
 	if ( eps < 1.0 ) eps = 1.0;
 	t0 = nowMs();
@@ -977,6 +1102,8 @@ int runLattice( const simWorld *w, const char *ruler, const latticeCfg *cfg, pla
 			latticeItem it;
 			latticeNode *n;
 			if ( ( expansions & 63 ) == 0 && nowMs() - t0 > cfg->seconds * 1000.0 )
+				break;
+			if ( ( expansions & 63 ) == 0 && latticeStalled( cfg, best, &passBest, &improvedMs ) )
 				break;
 			if ( arena.count >= arena.cap ) break;
 			it = heapPop( &heap );
@@ -993,134 +1120,148 @@ int runLattice( const simWorld *w, const char *ruler, const latticeCfg *cfg, pla
 			n->closedEpoch = epoch;
 			n->inOpen = 0;
 			expansions++;
-			for ( i = 0; i < headingCount; i++ ) {
-				int sj;
-				for ( sj = 0; sj < sideCount; sj++ ) {
-					int side = cfg->sides ? ( sj == 0 ? -1 : 1 ) : 0;
-					int jmj;
-					int jmHere = jmCount;
-					if ( cfg->firstJump && n->parent == LATTICE_NO_NODE )
-						jmHere = 1;
-					for ( jmj = 0; jmj < jmHere; jmj++ ) {
-						int jumpMode = jumpModeList[jmj];
-						simPlayer child = n->state;
-						int hc;
-						int edgeSlams = 0;
-						float edgeLoss = 0.0f;
-						for ( hc = 1; hc <= maxHops; hc++ ) {
-							int tookOff = 0;
-							int used;
-							int64_t ng;
-							float cross, s, effBucket;
-							int seg = 0;
-							uint64_t ck;
-							uint32_t existing;
-							int prevSteps = child.steps;
-							used = hopGraphRollMode( w, refs, arc, refCount, cfg->look, &child,
-								offsets[i], side, jumpMode,
-								jumpMode == HOP_JUMP_WALK ? cfg->walkHop : tickCap, NULL, &tookOff );
-							if ( getenv( "PUFFLING_TRACE_EXPAND" ) && expansions <= 12 )
-								printf( "expand %d at %.0f %.0f z %.0f spd %.0f hop %d: off %.1f side %d jm %d used %d dead %d steps %d tookOff %d -> z %.0f vz %.0f gr %d\n",
-									expansions, (double)(n->state.ps.origin[0]), (double)(n->state.ps.origin[1]), (double)(n->state.ps.origin[2]),
-									(double)(sqrtf( n->state.ps.velocity[0] * n->state.ps.velocity[0] + n->state.ps.velocity[1] * n->state.ps.velocity[1] )),
-									n->hops, (double)(offsets[i]), side, jumpMode, used, child.dead, child.steps, tookOff,
-									(double)(child.ps.origin[2]), (double)(child.ps.velocity[2]), simGrounded( &child.ps ) );
-							edgeSlams += hopGraphSlamCount();
-							edgeLoss += hopGraphSlamLoss();
-							if ( used <= 0 || child.dead ) break;
-							if ( child.steps <= prevSteps ) break;
-							if ( latticeStranded( w, &child ) ) break;
-							if ( cfg->crashJunk && edgeSlams > 0 ) break;
-							ng = n->g + ( int64_t )( child.steps - n->state.steps ) * simStepMs;
-							/* Charge a slam what it measured. A flat price
-							 * orders contacts equally; the measured normal
-							 * loss tells a 221-ups corner from a 794-ups
-							 * head-on wall, and is what the classifier
-							 * already reports. */
-							if ( edgeSlams > 0 && cfg->crashPrice > 0.0f )
-								ng += ( int64_t )( cfg->crashPrice * (float)(edgeSlams) );
-							if ( edgeLoss > 0.0f && cfg->crashLossPrice > 0.0f )
-								ng += ( int64_t )( cfg->crashLossPrice * edgeLoss );
-							if ( curvBeta > 0.0f ) {
-								/* PUFFLING_CURV: charge the heading change an
-								 * edge turns through, in ms per degree. The
-								 * greedy per-tick yaw keeps turning the
-								 * velocity, so the runner spends the flight
-								 * curving and covers less ground per second
-								 * than its speed suggests. */
-								float pvx = n->state.ps.velocity[0], pvy = n->state.ps.velocity[1];
-								float cvx = child.ps.velocity[0], cvy = child.ps.velocity[1];
-								if ( pvx * pvx + pvy * pvy > 100 && cvx * cvx + cvy * cvy > 100 ) {
-									float d = atan2f( cvy, cvx ) - atan2f( pvy, pvx );
-									while ( d > ( float )M_PI ) d -= 2.0f * ( float )M_PI;
-									while ( d < -( float )M_PI ) d += 2.0f * ( float )M_PI;
-									ng += ( int64_t )( curvBeta * fabsf( d ) * 57.29578f );
-								}
+			{
+				int k, taskCount = 0, sj, jmj;
+				int jmHere = ( cfg->firstJump && n->parent == LATTICE_NO_NODE ) ? 1 : jmCount;
+				float fanLimit = 1e9f;
+				if ( cfg->fanSpeed > 0.0f ) {
+					float sp = sqrtf( n->state.ps.velocity[0] * n->state.ps.velocity[0]
+						+ n->state.ps.velocity[1] * n->state.ps.velocity[1] );
+					/* a fast runner cannot use a wide turn in one hop: most
+					 * of the outer headings land in the same buckets and are
+					 * thrown away after a full roll */
+					if ( sp > cfg->fanSpeed ) fanLimit = cfg->headingRange * cfg->fanSpeed / sp;
+				}
+				for ( i = 0; i < headingCount; i++ ) {
+					if ( fabsf( offsets[i] ) > fanLimit && fabsf( offsets[i] ) > 180.0f / ( float )headingCount ) continue;
+					for ( sj = 0; sj < sideCount; sj++ )
+						for ( jmj = 0; jmj < jmHere; jmj++ ) {
+							latticeTask *t = &rollTasks[taskCount++];
+							t->heading = i;
+							t->side = cfg->sides ? ( sj == 0 ? -1 : 1 ) : 0;
+							t->jumpMode = jumpModeList[jmj];
+						}
+				}
+				rollCtx.from = &n->state;
+				rollCtx.taskCount = taskCount;
+				atomic_store( &rollCtx.next, 0 );
+				parRanges( rollPool, parThreads( rollPool ), latticeRollRange, &rollCtx );
+				for ( k = 0; k < taskCount; k++ ) {
+					const latticeTask *t = &rollTasks[k];
+					int side = t->side, jumpMode = t->jumpMode, h;
+					i = t->heading;
+					for ( h = 0; h < t->count; h++ ) {
+						const latticeHopOut *o = &t->hops[h];
+						const simPlayer *child = &o->state;
+						int hc = h + 1, edgeSlams = o->edgeSlams, atGoal;
+						float edgeLoss = o->edgeLoss, cross = o->cross, s = o->s, effBucket;
+						int64_t ng;
+						uint64_t ck;
+						uint32_t existing;
+						if ( traceExpand && expansions <= 12 )
+							printf( "expand %d at %.0f %.0f z %.0f spd %.0f hop %d: off %.1f side %d jm %d dead %d steps %d -> z %.0f vz %.0f gr %d\n",
+								expansions, (double)(n->state.ps.origin[0]), (double)(n->state.ps.origin[1]), (double)(n->state.ps.origin[2]),
+								(double)(sqrtf( n->state.ps.velocity[0] * n->state.ps.velocity[0] + n->state.ps.velocity[1] * n->state.ps.velocity[1] )),
+								n->hops, (double)(offsets[i]), side, jumpMode, child->dead, child->steps,
+								(double)(child->ps.origin[2]), (double)(child->ps.velocity[2]), simGrounded( &child->ps ) );
+						ng = n->g + ( int64_t )( child->steps - n->state.steps ) * simStepMs;
+						/* Charge a slam what it measured. A flat price
+						 * orders contacts equally; the measured normal
+						 * loss tells a 221-ups corner from a 794-ups
+						 * head-on wall, and is what the classifier
+						 * already reports. */
+						if ( edgeSlams > 0 && cfg->crashPrice > 0.0f )
+							ng += ( int64_t )( cfg->crashPrice * (float)(edgeSlams) );
+						if ( edgeLoss > 0.0f && cfg->crashLossPrice > 0.0f )
+							ng += ( int64_t )( cfg->crashLossPrice * edgeLoss );
+						if ( curvBeta > 0.0f ) {
+							/* PUFFLING_CURV: charge the heading change an
+							 * edge turns through, in ms per degree. The
+							 * greedy per-tick yaw keeps turning the
+							 * velocity, so the runner spends the flight
+							 * curving and covers less ground per second
+							 * than its speed suggests. */
+							float pvx = n->state.ps.velocity[0], pvy = n->state.ps.velocity[1];
+							float cvx = child->ps.velocity[0], cvy = child->ps.velocity[1];
+							if ( pvx * pvx + pvy * pvy > 100 && cvx * cvx + cvy * cvy > 100 ) {
+								float d = atan2f( cvy, cvx ) - atan2f( pvy, pvx );
+								while ( d > ( float )M_PI ) d -= 2.0f * ( float )M_PI;
+								while ( d < -( float )M_PI ) d += 2.0f * ( float )M_PI;
+								ng += ( int64_t )( curvBeta * fabsf( d ) * 57.29578f );
 							}
-							s = stitchProjectLine( refs, arc, refCount, &seg, child.ps.origin, &cross );
-							if ( s > frontierArc ) {
-								frontierArc = s;
-								frontier = child;
-								frontierParent = it.node;
-								frontierHeading = i;
-								frontierSide = side;
-								frontierHops = hc;
-								frontierJump = jumpMode;
+						}
+						/* a runner this far off the line is lost (a fall
+						 * into a reset net, off the map): its projection
+						 * is the clamped end of whichever segment is
+						 * nearest, and scored as progress it took the
+						 * kragle frontier off 89 into t6, t3 and the pit */
+						atGoal = !child->finished && latticeAtGoal( cfg, child );
+						if ( cfg->maxCross > 0.0f && cross > cfg->maxCross && !child->finished && !atGoal ) continue;
+						if ( s > frontierArc ) {
+							frontierArc = s;
+							frontier = *child;
+							frontierParent = it.node;
+							frontierHeading = i;
+							frontierSide = side;
+							frontierHops = hc;
+							frontierJump = jumpMode;
+						}
+						if ( child->finished || atGoal ) {
+							/* a goal landing has no run time: its move count
+							 * orders goal routes the same way */
+							int run = atGoal ? child->steps * simStepMs : simRunTimeMs( child );
+							if ( atGoal ) goalHit = 1;
+							/* the search minimizes g (time plus any
+							 * slam price); the reported time is the
+							 * winner's real run. With no price the two
+							 * orderings are identical. */
+							if ( run > 0 && ( bestCost < 0 || ng < bestCost ) ) {
+								best = run;
+								bestCost = ng;
+								bestParent = it.node;
+								bestHeading = i;
+								bestSide = side;
+								bestHops = hc;
+								bestJumpMode = jumpMode;
+								if ( firstMs < 0.0 ) firstMs = nowMs() - t0;
+								if ( traceLattice )
+									printf( "lattice: finish candidate %d ms (cost %lld) at %.0f %.0f %.0f\n",
+										run, ( long long )ng, (double)(child->ps.origin[0]), (double)(child->ps.origin[1]), (double)(child->ps.origin[2]) );
 							}
-							if ( child.finished ) {
-								int run = simRunTimeMs( &child );
-								/* the search minimizes g (time plus any
-								 * slam price); the reported time is the
-								 * winner's real run. With no price the two
-								 * orderings are identical. */
-								if ( run > 0 && ( bestCost < 0 || ng < bestCost ) ) {
-									best = run;
-									bestCost = ng;
-									bestParent = it.node;
-									bestHeading = i;
-									bestSide = side;
-									bestHops = hc;
-									bestJumpMode = jumpMode;
-									if ( firstMs < 0.0 ) firstMs = nowMs() - t0;
-									if ( getenv( "PUFFLING_LATTICE_TRACE" ) )
-										printf( "lattice: finish candidate %d ms (cost %lld) at %.0f %.0f %.0f\n",
-											run, ( long long )ng, (double)(child.ps.origin[0]), (double)(child.ps.origin[1]), (double)(child.ps.origin[2]) );
-								}
-								break;
-							}
-							effBucket = latticeBucketAt( s, startArc, finishArc, bucket, midBucket, endBand );
-							ck = latticeKeyAt( s, cross, &child, effBucket );
-							existing = hashFind( &hash, ck );
-							if ( existing != LATTICE_NO_NODE && arenaAt( &arena, existing )->g <= ng )
-								continue;
-							{
-								uint32_t ci = arenaAlloc( &arena );
-								latticeNode *cn;
-								if ( ci == LATTICE_NO_NODE ) break;
-								cn = arenaAt( &arena, ci );
-								cn->state = child;
-								cn->g = ng;
-								cn->key = ck;
-								cn->h = ( float )latticeHAt( &H, s, &child );
-								cn->parent = it.node;
-								cn->heading = ( uint16_t )i;
-								cn->side = ( int8_t )side;
-								cn->hops = ( uint8_t )hc;
-								cn->jumpMode = ( uint8_t )jumpMode;
-								cn->closedEpoch = 0;
-								cn->inOpen = 0;
-								cn->inIncons = 0;
-								hashPut( &hash, ck, ci );
-								if ( existing != LATTICE_NO_NODE
-									&& ( arenaAt( &arena, existing )->closedEpoch == epoch
-										|| arenaAt( &arena, existing )->inIncons ) ) {
-									/* already expanded this iteration: wait for the
-									 * next, lower epsilon */
-									cn->inIncons = 1;
-									inconsPush( &incons, ci );
-								} else {
-									pushNode( &heap, cn, ci, eps, &seq );
-								}
+							break;
+						}
+						effBucket = latticeBucketAt( s, startArc, finishArc, bucket, midBucket, endBand );
+						ck = latticeKeyAt( s, cross, child, effBucket );
+						existing = hashFind( &hash, ck );
+						if ( existing != LATTICE_NO_NODE && arenaAt( &arena, existing )->g <= ng )
+							continue;
+						{
+							uint32_t ci = arenaAlloc( &arena );
+							latticeNode *cn;
+							if ( ci == LATTICE_NO_NODE ) break;
+							cn = arenaAt( &arena, ci );
+							cn->state = *child;
+							cn->g = ng;
+							cn->key = ck;
+							cn->h = ( float )latticeHAt( &H, s, child );
+							cn->parent = it.node;
+							cn->heading = ( uint16_t )i;
+							cn->side = ( int8_t )side;
+							cn->hops = ( uint8_t )hc;
+							cn->jumpMode = ( uint8_t )jumpMode;
+							cn->closedEpoch = 0;
+							cn->inOpen = 0;
+							cn->inIncons = 0;
+							hashPut( &hash, ck, ci );
+							if ( existing != LATTICE_NO_NODE
+								&& ( arenaAt( &arena, existing )->closedEpoch == epoch
+									|| arenaAt( &arena, existing )->inIncons ) ) {
+								/* already expanded this iteration: wait for the
+								 * next, lower epsilon */
+								cn->inIncons = 1;
+								inconsPush( &incons, ci );
+							} else {
+								pushNode( &heap, cn, ci, eps, &seq );
 							}
 						}
 					}
@@ -1139,6 +1280,10 @@ int runLattice( const simWorld *w, const char *ruler, const latticeCfg *cfg, pla
 		}
 		if ( eps <= 1.0 ) break;
 		if ( nowMs() - t0 > cfg->seconds * 1000.0 ) break;
+		if ( latticeStalled( cfg, best, &passBest, &improvedMs ) ) {
+			printf( "lattice: no improvement for %.0f s (--stall): stopping\n", (double)(cfg->stallSeconds) );
+			break;
+		}
 		if ( heap.count == 0 && incons.count == 0 ) break;
 
 		eps *= 0.7;
@@ -1178,6 +1323,11 @@ int runLattice( const simWorld *w, const char *ruler, const latticeCfg *cfg, pla
 		bestSide = frontierSide;
 		bestHops = frontierHops;
 		bestJumpMode = frontierJump;
+		frontierOnly = 1;
+	}
+
+	if ( goalHit && best >= 0 ) {
+		printf( "lattice: goal box reached, %lld ms of moves\n", ( long long )best );
 		frontierOnly = 1;
 	}
 
@@ -1333,6 +1483,8 @@ int runLattice( const simWorld *w, const char *ruler, const latticeCfg *cfg, pla
 	}
 
 done:
+	free( rollTasks );
+	free( rollHops );
 	for ( i = 0; i < LATTICE_MAX_ROOTS; i++ ) planFree( &pres[i] );
 	arenaFree( &arena );
 	hashFree( &hash );

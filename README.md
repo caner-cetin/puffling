@@ -303,9 +303,24 @@ A rocket jump at a ledge lip has to fire while the runner is still over the
 floor, so the launcher must be raised before the handover. `arc --prefix-weapon
 WP --prefix-weapon-from T` selects the weapon from prefix tick T, and `lattice
 --cut-tick N` hands over at an exact prefix tick instead of a ruler arc. The
-simulator models every `weapon_rocketlauncher` pickup and `fire_rocket`'s 900
-ups and 50 ms missile prestep; see `data/kragle-rl-chute.md` for the kragle
-measurement.
+simulator models every `weapon_rocketlauncher` pickup and `fire_rocket`'s 1000
+ups (CPM) and 50 ms missile prestep, and `G_MissileImpact`'s snap of the
+impact point toward the muzzle before the splash; see
+`data/kragle-rl-chute.md` for the kragle measurement.
+
+The lattice rolls each expansion's hop chains on the shared thread pool
+(`PUFFLING_THREADS`, default 8) and merges them in a fixed order, so its plans
+do not depend on the thread count. `--no-nav` orders the search by ruler arc
+instead of the Recast field. `--max-cross U` drops states farther than U from
+the ruler. `--goal-box x0 x1 y0 y1 z0 z1` makes a grounded landing in the box
+end a route, so a search to a point before the finish converges. `--stall S`
+stops once the best route has not improved for S seconds. `--fan-speed V`
+narrows the heading fan above V ups. A ruler line `# warp` marks the next
+point as a teleport destination: the chord into it has no arc and no
+projection, and the line past it counts only within 600 units. `# end` stops
+the line there instead of extending it to the finish trigger. `arc --hop`
+re-jumps on every landing with the W+strafe diagonal, for a speed build
+straight to a takeoff.
 
 For a launch from an existing run, replay the prefix instead of reconstructing
 its speed and heading:

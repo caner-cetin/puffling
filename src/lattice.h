@@ -43,6 +43,20 @@ typedef struct {
 	float maxLaunchSpeed; /* nav launch cap; 0 uses the nav default (1600)
 	                       * or the ruler's declared cap */
 	qboolean pads;       /* include the floating teleport volumes in the nav */
+	float maxCross;      /* prune children farther than this from the ruler
+	                      * (0 = off) */
+	qboolean noNav;
+	qboolean hasGoal;    /* a grounded landing in goalBox ends a route like the
+	                      * finish does, so a search to a point before the
+	                      * finish converges instead of burning its budget */
+	float goalBox[6];    /* x0 x1 y0 y1 z0 z1 */
+	float stallSeconds;  /* stop once the best route has not improved for this
+	                      * long (0 = run to the time limit): the 77 search
+	                      * found 65,712 ms at 7 s and spent 46 s on 72 ms */
+	float fanSpeed;      /* above this speed narrow the heading fan to
+	                      * range * fanSpeed / speed (0 = the full fan) */      /* order the frontier by ruler arc even when a nav
+	                      * cache exists: a teleport route the Recast field
+	                      * cannot see needs the ruler's own progress */
 	qboolean windupFan;  /* fan the windup over crossing directions and
 	                      * search each in its own process */
 	qboolean cornerWindup; /* hand the windup over at the first corner past

@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <pthread.h>
 
 #define HOP_MAX_STATES 512
 #define HOP_TABLE 65536
@@ -140,9 +141,42 @@ typedef struct {
 
 /* one closed-form hop: analytic strafe toward `heading`,
  * chaining jumps, until the tick after the next landing (or tickCap) */
-static int lastCrash;
-static int lastSlamCount;
-static float lastSlamLoss;
+static _Thread_local int lastCrash;
+static _Thread_local int lastSlamCount;
+static _Thread_local float lastSlamLoss;
+
+/* The environment switches, read once: getenv in the per-tick loop was 5%
+ * of the kragle lattice, and the lattice rolls hops on several threads. */
+typedef struct {
+	int sideHold, sideLatch, yawHold, squash, rockets, walkoff;
+	int hasSideHold, hasSideLatch;
+	float yawCap;
+	int traceSkim, traceClear, traceWalkoff, traceHops;  /* traceHops 2: every tick */
+} hopEnvFlags;
+static hopEnvFlags hopEnv;
+static pthread_once_t hopEnvOnce = PTHREAD_ONCE_INIT;
+
+static void hopEnvRead( void ) {
+	const char *v;
+	if ( ( v = getenv( "PUFFLING_SIDE_HOLD" ) ) ) { hopEnv.hasSideHold = 1; hopEnv.sideHold = atoi( v ); }
+	if ( ( v = getenv( "PUFFLING_SIDE_LATCH" ) ) ) { hopEnv.hasSideLatch = 1; hopEnv.sideLatch = atoi( v ); }
+	if ( ( v = getenv( "PUFFLING_YAW_CAP" ) ) ) hopEnv.yawCap = ( float )atof( v );
+	if ( ( v = getenv( "PUFFLING_YAW_HOLD" ) ) ) hopEnv.yawHold = atoi( v );
+	hopEnv.squash = getenv( "PUFFLING_SQUASH" ) != NULL;
+	hopEnv.rockets = getenv( "PUFFLING_ROCKETS" ) != NULL;
+	hopEnv.walkoff = getenv( "PUFFLING_WALKOFF" ) != NULL;
+	hopEnv.traceSkim = getenv( "PUFFLING_TRACE_SKIM" ) != NULL;
+	hopEnv.traceClear = getenv( "PUFFLING_TRACE_CLEAR" ) != NULL;
+	hopEnv.traceWalkoff = getenv( "PUFFLING_TRACE_WALKOFF" ) != NULL;
+	if ( ( v = getenv( "PUFFLING_TRACE_HOPTICKS" ) ) ) hopEnv.traceHops = v[0] == '2' ? 2 : 1;
+}
+
+/* read the switches and, with the walk-off on, scan the overbounce bands
+ * before any worker thread rolls a hop */
+void hopPrepare( const simWorld *w ) {
+	pthread_once( &hopEnvOnce, hopEnvRead );
+	if ( hopEnv.walkoff ) obBandsInit( w );
+}
 
 int hopGraphCrashed( void ) {
 	return lastCrash;
@@ -240,28 +274,19 @@ int hopGraphRollMode( const simWorld *w, const refPoint *refs, const float *arc,
 	float yawCap = 0.0f, lastYaw = p->ps.viewangles[YAW];
 	int yawHold = 0, heldValid = 0;
 	float heldOff = 0.0f;
-	{
-		const char *sh = getenv( "PUFFLING_SIDE_HOLD" );
-		if ( sh ) { sideHold = atoi( sh ); if ( sideHold < 1 ) sideHold = 1; }
-		const char *sl = getenv( "PUFFLING_SIDE_LATCH" );
-		if ( sl ) { sideLatchTicks = atoi( sl ); if ( sideLatchTicks < 0 ) sideLatchTicks = 0; }
-		/* PUFFLING_YAW_CAP: degrees the commanded view may move per 8 ms
-		 * tick (0 = uncapped, the old behavior). The record turns at
-		 * about 50 deg/s, a third of a degree per tick, where the plan
-		 * swings 500-1200 deg/s. */
-		const char *yc = getenv( "PUFFLING_YAW_CAP" );
-		if ( yc ) yawCap = ( float )atof( yc );
-		/* PUFFLING_YAW_HOLD: re-solve the steering yaw only every N ticks and
-		 * hold its angle relative to the velocity in between (0 = solve
-		 * every tick, the old behavior). The record turns at about 50 deg/s
-		 * and accelerates twice as fast after the start line, which reads
-		 * as one held angle with the velocity rotating under it rather than
-		 * a fresh optimum every 8 ms. */
-		const char *yh = getenv( "PUFFLING_YAW_HOLD" );
-		if ( yh ) yawHold = atoi( yh );
-	}
-	int squashOn = getenv( "PUFFLING_SQUASH" ) != NULL;
-	int rocketOn = p->hasRL && getenv( "PUFFLING_ROCKETS" ) != NULL;
+	pthread_once( &hopEnvOnce, hopEnvRead );
+	if ( hopEnv.hasSideHold ) { sideHold = hopEnv.sideHold; if ( sideHold < 1 ) sideHold = 1; }
+	if ( hopEnv.hasSideLatch ) { sideLatchTicks = hopEnv.sideLatch; if ( sideLatchTicks < 0 ) sideLatchTicks = 0; }
+	/* PUFFLING_YAW_CAP: degrees the commanded view may move per 8 ms
+	 * tick (0 = uncapped, the old behavior). The record turns at about
+	 * 50 deg/s, a third of a degree per tick, where the plan swings
+	 * 500-1200 deg/s. PUFFLING_YAW_HOLD: re-solve the steering yaw only
+	 * every N ticks and hold its angle relative to the velocity in
+	 * between (0 = solve every tick, the old behavior). */
+	yawCap = hopEnv.yawCap;
+	yawHold = hopEnv.yawHold;
+	int squashOn = hopEnv.squash;
+	int rocketOn = p->hasRL && hopEnv.rockets;
 	/* the plan carries the weapon selection so the engine's PM_Weapon
 	 * can switch to the launcher before the first fire */
 	float l = look > 0.0f ? look : 420.0f;
@@ -337,7 +362,7 @@ int hopGraphRollMode( const simWorld *w, const refPoint *refs, const float *arc,
 			if ( hopSkimFace( w, ps, (float)(ps->pm_time) * 0.001f, heading, skimAim, &skimSide ) ) {
 				skimHere = qtrue;
 				skimHeading = atan2f( skimAim[1], skimAim[0] ) * 180.0f / ( float )M_PI;
-				if ( getenv( "PUFFLING_TRACE_SKIM" ) )
+				if ( hopEnv.traceSkim )
 					printf( "  skim: at %.0f %.0f %.0f speed %.0f pm %d, face aim %.0f\n",
 						(double)(ps->origin[0]), (double)(ps->origin[1]), (double)(ps->origin[2]), (double)(spd), ps->pm_time, (double)(skimHeading) );
 			}
@@ -409,11 +434,8 @@ int hopGraphRollMode( const simWorld *w, const refPoint *refs, const float *arc,
 			/* the overbounce walk-off and the headroom mirror are
 			 * opt-in (PUFFLING_WALKOFF): the corridor courses' engine
 			 * stays byte-stable without it */
-			static int obMode = -1;
-			if ( obMode < 0 ) {
-				obMode = getenv( "PUFFLING_WALKOFF" ) != NULL;
-				if ( obMode ) obBandsInit( w );
-			}
+			int obMode = hopEnv.walkoff;
+			if ( obMode && !obBandsScanned ) obBandsInit( w );
 			if ( simGrounded( ps ) ) {
 				if ( jumpMode == HOP_JUMP_RIDE || jumpMode == HOP_JUMP_WALK ) {
 					cmd.up = 0;
@@ -425,12 +447,12 @@ int hopGraphRollMode( const simWorld *w, const refPoint *refs, const float *arc,
 						if ( obMode ) {
 							if ( aimClear < 104.0f )
 								cmd.up = 0;
-							if ( getenv( "PUFFLING_TRACE_CLEAR" ) && simGrounded( ps ) )
+							if ( hopEnv.traceClear && simGrounded( ps ) )
 								printf( "  clear gate at x %.0f: aimClear %.1f -> up %d\n",
 									(double)(ps->origin[0]), (double)(aimClear), cmd.up );
 							if ( cmd.up && obInBands( obLedgeDrop( w, ps, heading ) ) ) {
 								cmd.up = 0;
-								if ( getenv( "PUFFLING_TRACE_WALKOFF" ) )
+								if ( hopEnv.traceWalkoff )
 									printf( "  walkoff released at %.0f %.0f z %.0f, drop %.1f, spd %.0f\n",
 										(double)(ps->origin[0]), (double)(ps->origin[1]), (double)(ps->origin[2]),
 										(double)(obLedgeDrop( w, ps, heading )),
@@ -490,7 +512,7 @@ int hopGraphRollMode( const simWorld *w, const refPoint *refs, const float *arc,
 			}
 		}
 		if ( out ) planPushW( out, 1, cmd.forward, cmd.right, cmd.up, cmd.yaw, 0, cmd.attack, cmd.weapon );
-		if ( getenv( "PUFFLING_TRACE_HOPTICKS" ) && ( ( t & 7 ) == 0 || getenv( "PUFFLING_TRACE_HOPTICKS" )[0] == '2' ) )
+		if ( hopEnv.traceHops && ( ( t & 7 ) == 0 || hopEnv.traceHops == 2 ) )
 			printf( "    t%03d x %.0f y %.0f z %.0f spd %.0f vz %.0f up %d grounded %d head %.0f pm %d%s\n",
 				t, (double)(ps->origin[0]), (double)(ps->origin[1]), (double)(ps->origin[2]),
 				(double)(sqrtf( ps->velocity[0] * ps->velocity[0] + ps->velocity[1] * ps->velocity[1] )),

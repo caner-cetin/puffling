@@ -32,6 +32,7 @@
 #include "cpm.h"
 #include "plan.h"
 #include "beamlogic.h"
+#include "cpmact.h"
 #include "verify.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -97,6 +98,11 @@ static int arcOnBox( const arcBox *b, const arcPoint *p ) {
 	return arcDist( b, p ) == 0.0f;
 }
 
+/* --hop: press jump on every landing after the first takeoff, so one
+ * policy is a bunny-hop chain to the box instead of a single flight (the
+ * kragle hall's north edge needs 1,100 ups that one flight cannot build) */
+static int arcHopAll;
+
 /* Fly one policy. Returns the landing tick, or -1. */
 static int arcFlight( const simWorld *w, const simPlayer *initial, const float *from, float yaw, float yawRate, float speed,
 	int jump1, int jump2, int air, int ticks, int trace, int strafe, int bounce,
@@ -120,7 +126,7 @@ static int arcFlight( const simWorld *w, const simPlayer *initial, const float *
 	*maxSpeed = speed;
 	for ( k = 0; k < ticks; k++ ) {
 		int grounded = simGrounded( &p.ps );
-		int up = ( k == jump1 || k == jump2 ) ? 127 : 0;
+		int up = ( k == jump1 || k == jump2 || ( arcHopAll && leftGround == 0 && k > jump1 && grounded && takeoff->tick >= 0 && landing->valid ) ) ? 127 : 0;
 		if ( !grounded && strafe ) {
 			/* platroute's air law: the analytic strafe yaw on the side
 			 * that turns the velocity toward the launch heading, the
@@ -129,8 +135,16 @@ static int arcFlight( const simWorld *w, const simPlayer *initial, const float *
 			int side = fabsf( err ) < 1.0f ? alt : err > 0.0f ? 1 : -1;
 			alt = -alt;
 			memset( &cmd, 0, sizeof( cmd ) );
-			cmd.yaw = searchAnalyticYaw( &p.ps, side, yaw );
-			cmd.forward = 0;
+			if ( arcHopAll ) {
+				/* the hop chain runs fast: the W+strafe diagonal keeps
+				 * air accel 1 at the full wish speed, where the side
+				 * strafe's 30-ups wish gains nothing above 400 ups */
+				cmd.yaw = cpmActDiagonalYaw( &p.ps, side, 0, arcVelHeading( &p.ps ) );
+				cmd.forward = 127;
+			} else {
+				cmd.yaw = searchAnalyticYaw( &p.ps, side, yaw );
+				cmd.forward = 0;
+			}
 			cmd.right = -side * 127;
 			cmd.up = up;
 		} else {
@@ -179,7 +193,7 @@ static int arcFlight( const simWorld *w, const simPlayer *initial, const float *
 			landing->jumpTime = p.ps.stats[SIM_STAT_JUMPTIME];
 			landing->doubles = doubles;
 			if ( box && arcOnBox( box, landing ) ) return k;
-			if ( !bounce ) return k;
+			if ( !bounce && !arcHopAll ) return k;
 			/* a bounce keeps rolling: the next takeoff overwrites the
 			 * record, so the report shows the final launch and landing */
 			leftGround = 0;
@@ -332,6 +346,7 @@ int arcMain( const simWorld *w, int argc, char **argv ) {
 		else if ( !strcmp( argv[i], "--trace" ) ) trace = 1;
 		else if ( !strcmp( argv[i], "--strafe" ) ) strafe = 1;
 		else if ( !strcmp( argv[i], "--bounce" ) ) bounce = 1;
+		else if ( !strcmp( argv[i], "--hop" ) ) arcHopAll = 1;
 		else if ( !strcmp( argv[i], "--out" ) && i + 1 < argc ) outPath = argv[++i];
 		else if ( !strcmp( argv[i], "--prefix" ) && i + 1 < argc ) prefixPath = argv[++i];
 		else if ( !strcmp( argv[i], "--prefix-ticks" ) && i + 1 < argc ) prefixTicks = atoi( argv[++i] );

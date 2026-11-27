@@ -101,16 +101,60 @@ void stitchApplyAction( const simWorld *w, simPlayer *p, const stitchAction *a,
 
 /* ---- reference polyline ---- */
 
-/* cumulative arclength at each ref, so projection gives one number */
+/* cumulative arclength at each ref, so projection gives one number.
+ * After the refCount arclengths the array carries lookup tables the hot
+ * loops use (a hop asks for the projection, the aim and a dozen
+ * clearance points every tick, and linear scans of a 182-point ruler were
+ * 30% of the kragle lattice's time):
+ *   [n, 5n)   each segment's x/y bounding box: x0 x1 y0 y1
+ *   [5n, 6n)  the first air point at or after each index (n: none)
+ *   [6n, 7n)  the first warp point at or after each index (n: none)
+ *   [7n]      n itself, so a caller passing another count gets the scans */
+#define ARC_TABLES( n ) ( 7 * ( n ) + 1 )
 float *stitchBuildArc( const refPoint *refs, int refCount ) {
-	float *arc = malloc( ( (unsigned long)(refCount) ) * sizeof( float ) );
-	int i;
+	float *arc = malloc( ( (unsigned long)(ARC_TABLES( refCount )) ) * sizeof( float ) );
+	int i, nextAir, nextWarp;
 	arc[0] = 0;
 	for ( i = 1; i < refCount; i++ ) {
 		float dx = refs[i].x - refs[i-1].x, dy = refs[i].y - refs[i-1].y;
-		arc[i] = arc[i-1] + sqrtf( dx * dx + dy * dy );
+		/* a teleport covers its chord in no time: counting it as distance
+		 * left makes the heuristic overprice every state before the pad,
+		 * and the next segment's arc runs on from the trigger */
+		arc[i] = refs[i].warp ? arc[i-1] : arc[i-1] + sqrtf( dx * dx + dy * dy );
 	}
+	for ( i = 0; i < refCount; i++ ) {
+		float *b = arc + refCount + 4 * i;
+		int j = i + 1 < refCount ? i + 1 : i;
+		b[0] = fminf( refs[i].x, refs[j].x );
+		b[1] = fmaxf( refs[i].x, refs[j].x );
+		b[2] = fminf( refs[i].y, refs[j].y );
+		b[3] = fmaxf( refs[i].y, refs[j].y );
+	}
+	nextAir = nextWarp = refCount;
+	for ( i = refCount - 1; i >= 0; i-- ) {
+		if ( refs[i].air ) nextAir = i;
+		if ( refs[i].warp ) nextWarp = i;
+		arc[5 * refCount + i] = ( float )nextAir;
+		arc[6 * refCount + i] = ( float )nextWarp;
+	}
+	arc[7 * refCount] = ( float )refCount;
 	return arc;
+}
+
+static int arcHasTables( const float *arc, int refCount ) {
+	return refCount > 0 && ( int )arc[7 * refCount] == refCount;
+}
+
+/* the first index in [lo, n) whose arclength is >= s (strict: > s), n if
+ * none: arclengths never decrease, so this is the linear scan's answer */
+static int arcLowerBound( const float *arc, int lo, int n, float s, int strict ) {
+	int hi = n;
+	while ( lo < hi ) {
+		int mid = lo + ( hi - lo ) / 2;
+		if ( strict ? arc[mid] > s : arc[mid] >= s ) hi = mid;
+		else lo = mid + 1;
+	}
+	return lo;
 }
 
 /* A ruler written by `puffling nav` brings its cost-to-go field: progress
@@ -125,6 +169,7 @@ static navGraph *g_nav;
 static float g_navSpawnCost;
 float stitchNavMaxLaunch;
 int stitchNavPads;
+int stitchNavFieldOff;
 /* a demo line can carry z as well as x/y; the chase then keeps the
  * outbound and return corridors of a stacked map apart. The nav field
  * uses the wider 160-unit jump slack; a demo line uses 24. */
@@ -133,6 +178,15 @@ static float g_demoZSlack = 160.0f;
 
 static float projectSeg( const refPoint *refs, const float *arc, int i, const float *origin, int zAware, float *s ) {
 	float t, px, py, dx, dy, ex, ey, len2, d;
+	/* the chord into a teleport destination is no place on the route:
+	 * a runner beside it (kragle's 78 north bar beside the t3-to-t7
+	 * chord) would score the far side of the map as progress */
+	if ( refs[i+1].warp ) return 1e30f;
+	/* past a teleport the line only counts near itself: a teleported
+	 * runner stands at the destination, so a runner still before the
+	 * pad that happens to be nearer the far section's line (kragle's 78
+	 * north bar, 3,000 units from 89) has made no progress there */
+	#define STITCH_WARP_REACH 600.0f
 	ex = refs[i+1].x - refs[i].x;
 	ey = refs[i+1].y - refs[i].y;
 	len2 = ex * ex + ey * ey;
@@ -153,6 +207,7 @@ static float projectSeg( const refPoint *refs, const float *arc, int i, const fl
 		if ( dz > 0 ) d += 4.0f * dz * dz;
 	}
 	*s = arc[i] + t * sqrtf( len2 );
+	if ( refs[i].zone > 0 && d > STITCH_WARP_REACH * STITCH_WARP_REACH ) return 1e30f;
 	return d;
 }
 
@@ -174,10 +229,24 @@ float stitchAimArc( const refPoint *refs, const float *arc, int refCount, float 
 	int i, a0 = -1, a1;
 
 	if ( target > lineLen ) target = lineLen;
-	for ( i = 1; i + 1 < refCount; i++ ) {
-		if ( arc[i] <= sNow || !refs[i].air ) continue;
-		a0 = i;
-		break;
+	if ( arcHasTables( arc, refCount ) ) {
+		/* the same first matches as the scans below, by table */
+		int first = arcLowerBound( arc, 1, refCount, sNow, 1 );
+		if ( first < refCount ) {
+			int wi = ( int )arc[6 * refCount + first];
+			if ( wi < refCount && target > arc[wi] ) target = arc[wi];
+			i = ( int )arc[5 * refCount + first];
+			if ( i + 1 < refCount ) a0 = i;
+		}
+	} else {
+		/* never aim through a teleport: the destination is not in front */
+		for ( i = 1; i < refCount; i++ )
+			if ( refs[i].warp && sNow < arc[i] && target > arc[i] ) { target = arc[i]; break; }
+		for ( i = 1; i + 1 < refCount; i++ ) {
+			if ( arc[i] <= sNow || !refs[i].air ) continue;
+			a0 = i;
+			break;
+		}
 	}
 	if ( a0 < 0 ) return target;
 	for ( a1 = a0; a1 + 1 < refCount && refs[a1 + 1].air; a1++ );
@@ -219,10 +288,33 @@ float stitchProjectLine( const refPoint *refs, const float *arc, int refCount,
 		if ( d < best ) { best = d; bestS = s; bestSeg = i; }
 	}
 	if ( best > 300 * 300 ) {
+		/* the full rescan, pruned: a segment whose bounding box is
+		 * farther than a known distance cannot be the minimum (the
+		 * projection lies inside the box, and the z and warp terms only
+		 * add), so skipping it leaves the index-order strict minimum,
+		 * and with it the result, unchanged. The last answer on this
+		 * thread usually gives that bound. */
+		static _Thread_local int hint;
+		float bound = best;
+		int fast = arcHasTables( arc, refCount );
+		if ( fast && hint >= 0 && hint + 1 < refCount ) {
+			float hs, hd = projectSeg( refs, arc, hint, origin, zAware, &hs );
+			if ( hd < bound ) bound = hd;
+		}
 		for ( i = 0; i + 1 < refCount; i++ ) {
-			float d = projectSeg( refs, arc, i, origin, zAware, &s );
+			float d;
+			if ( fast && bound < 1e29f ) {
+				const float *b = arc + refCount + 4 * i;
+				float ex = origin[0] < b[0] ? b[0] - origin[0] : origin[0] > b[1] ? origin[0] - b[1] : 0.0f;
+				float ey = origin[1] < b[2] ? b[2] - origin[1] : origin[1] > b[3] ? origin[1] - b[3] : 0.0f;
+				float lb = ex * ex + ey * ey;
+				/* a margin for float rounding between the two formulas */
+				if ( lb > bound + 0.02f * sqrtf( bound ) + 1.0f ) continue;
+			}
+			d = projectSeg( refs, arc, i, origin, zAware, &s );
 			if ( d < best ) { best = d; bestS = s; bestSeg = i; }
 		}
+		hint = bestSeg;
 	}
 	*seg = bestSeg;
 	*cross = sqrtf( best );
@@ -251,9 +343,10 @@ void stitchPointAt( const refPoint *refs, const float *arc, int refCount,
 	float s, refPoint *out ) {
 	int i;
 	if ( s <= 0 ) { *out = refs[0]; return; }
-	for ( i = 1; i < refCount; i++ ) {
+	i = arcHasTables( arc, refCount ) ? arcLowerBound( arc, 1, refCount, s, 0 ) : 1;
+	for ( ; i < refCount; i++ ) {
 		if ( arc[i] >= s ) {
-			float t = ( s - arc[i-1] ) / ( arc[i] - arc[i-1] );
+			float t = arc[i] > arc[i-1] ? ( s - arc[i-1] ) / ( arc[i] - arc[i-1] ) : 0.0f;
 			out->x = refs[i-1].x + t * ( refs[i].x - refs[i-1].x );
 			out->y = refs[i-1].y + t * ( refs[i].y - refs[i-1].y );
 			out->z = refs[i-1].z + t * ( refs[i].z - refs[i-1].z );
@@ -276,6 +369,7 @@ static void loadNavField( const simWorld *w, const refPoint *refs ) {
 	const char *env = getenv( "PUFFLING_NAV_FIELD" );
 	( void )refs;
 	if ( env && !strcmp( env, "0" ) ) return;
+	if ( stitchNavFieldOff ) return;
 	if ( g_nav ) { navFree( g_nav ); g_nav = NULL; }
 	navDefaults( &np );
 	if ( stitchNavMaxLaunch > 0.0f ) np.maxLaunchSpeed = stitchNavMaxLaunch;
@@ -298,7 +392,7 @@ int stitchLoadLine( const char *path, const simWorld *w, refPoint **outRefs ) {
 	refPoint *refs;
 	char line[128];
 	int refCount = 0, refCap = 1024;
-	int isNav = 0, isDemo = 0;
+	int isNav = 0, isDemo = 0, warpNext = 0, extend = 1;
 	float launchYaw = 0.0f;
 	int launchYawSet = 0;
 	if ( !f ) return -1;
@@ -324,10 +418,22 @@ int stitchLoadLine( const char *path, const simWorld *w, refPoint **outRefs ) {
 			if ( sscanf( line, "# nav pads %d", &on ) == 1 ) stitchNavPads = on != 0;
 			continue;
 		}
+		if ( !strncmp( line, "# warp", 6 ) ) {
+			/* the next ground point is a teleport destination */
+			warpNext = 1;
+			continue;
+		}
+		if ( !strncmp( line, "# end", 5 ) ) {
+			/* the line stops here: no chord to the finish trigger, which
+			 * would cross whatever lies between (a segment search) */
+			extend = 0;
+			continue;
+		}
 		if ( !strncmp( line, "# teleport", 10 ) ) {
 			/* a pad's approach heading: the air samples after it are its
 			 * flight to the trigger, and the landing is the destination */
 			float yaw;
+			warpNext = 1;
 			if ( sscanf( line, "# teleport yaw %f", &yaw ) == 1 ) {
 				launchYaw = yaw;
 				launchYawSet = 1;
@@ -346,6 +452,7 @@ int stitchLoadLine( const char *path, const simWorld *w, refPoint **outRefs ) {
 		r.air = 0;
 		r.launchYaw = 0.0f;
 		r.hasLaunchYaw = 0;
+		r.warp = 0;
 		if ( isDemo ) {
 			if ( sscanf( line, "%f %f %f %f %f", &r.x, &r.y, &r.z, &r.vx, &r.vy ) != 5 )
 				continue;
@@ -369,6 +476,8 @@ int stitchLoadLine( const char *path, const simWorld *w, refPoint **outRefs ) {
 			} else continue;
 		}
 		if ( !r.air ) launchYawSet = 0;
+		if ( !r.air && warpNext && refCount ) { r.warp = 1; warpNext = 0; }
+		r.zone = ( refCount ? refs[refCount-1].zone : 0 ) + r.warp;
 		if ( refCount == refCap ) {
 			refCap *= 2;
 			refs = realloc( refs, (unsigned long)(refCap) * sizeof( *refs ) );
@@ -377,7 +486,7 @@ int stitchLoadLine( const char *path, const simWorld *w, refPoint **outRefs ) {
 	}
 	fclose( f );
 	if ( isNav && refCount ) loadNavField( w, refs );
-	if ( w->hasFinish && refCount ) {
+	if ( w->hasFinish && refCount && extend ) {
 		refPoint ext;
 		ext.x = ( w->finishMins[0] + w->finishMaxs[0] ) * 0.5f;
 		ext.y = ( w->finishMins[1] + w->finishMaxs[1] ) * 0.5f;
@@ -386,6 +495,11 @@ int stitchLoadLine( const char *path, const simWorld *w, refPoint **outRefs ) {
 		ext.vy = refs[refCount-1].vy;
 		ext.z = refs[refCount-1].z;
 		ext.clear = refs[refCount-1].clear;
+		ext.air = 0;
+		ext.launchYaw = 0.0f;
+		ext.hasLaunchYaw = 0;
+		ext.warp = 0;
+		ext.zone = refs[refCount-1].zone;
 		if ( refCount == refCap ) {
 			refCap *= 2;
 			refs = realloc( refs, (unsigned long)(refCap) * sizeof( *refs ) );
@@ -460,6 +574,8 @@ static int stitchBody( const simWorld *w, const stitchCfg *cfg, const simPlayer 
 		r.air = 0;
 		r.launchYaw = 0.0f;
 		r.hasLaunchYaw = 0;
+		r.warp = 0;
+		r.zone = 0;
 		if ( sscanf( line, "%f %f %f %f %f", &r.x, &r.y, &r.z, &r.vx, &r.vy ) == 5 ) {
 			g_demoZAware = 1;
 			g_demoZSlack = 24.0f;

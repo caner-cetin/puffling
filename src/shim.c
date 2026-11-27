@@ -18,6 +18,7 @@
  * include guard and cannot be pulled in beside this header. */
 void trap_SnapVector( float *v );
 void BotDrawDebugPolygons( void ( *drawPoly )( int color, int numPoints, float *points ), int value );
+int simLiquidBoxes( vec3_t *mins, vec3_t *maxs, int max );
 int simModelTriggerBoxes( clipHandle_t handle, vec3_t *mins, vec3_t *maxs, int max );
 extern _Thread_local int simSnapFragile;
 extern float simSnapMargin;
@@ -213,6 +214,24 @@ void BotDrawDebugPolygons( void ( *drawPoly )( int color, int numPoints, float *
  * the brushes, so the sim keeps each trigger-content brush that overlaps
  * the model header. Keep them separate: teleporter 2's east and west
  * brushes leave the centre over the south ramp open. */
+/* Every brush whose contents carry a liquid bit, from every model, or -1
+ * past max. A point outside all of them has no liquid bit in
+ * CM_PointContents, which is what the pmove's water test and the
+ * lava/slime death read; DeFRaG's triggers are translucent water too, so
+ * this is a superset of the world's liquid. */
+int simLiquidBoxes( vec3_t *mins, vec3_t *maxs, int max ) {
+	int i, n = 0;
+	for ( i = 0; i < cm.numBrushes; i++ ) {
+		const cbrush_t *b = &cm.brushes[i];
+		if ( !( b->contents & MASK_WATER ) ) continue;
+		if ( n == max ) return -1;
+		VectorCopy( b->bounds[0], mins[n] );
+		VectorCopy( b->bounds[1], maxs[n] );
+		n++;
+	}
+	return n;
+}
+
 int simModelTriggerBoxes( clipHandle_t handle, vec3_t *mins, vec3_t *maxs, int max ) {
 	vec3_t hmins, hmaxs;
 	int found = 0;

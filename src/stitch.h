@@ -10,6 +10,10 @@ typedef struct {
 	int air;              /* a launch flight sample: airborne, no floor */
 	float launchYaw;      /* the launch's approach heading, when air */
 	int hasLaunchYaw;
+	int warp;             /* a teleport destination: the game moves the
+	                       * runner here from the point before, so the
+	                       * segment between them has no arc and no floor */
+	int zone;             /* warps up to and including this point */
 } refPoint;
 
 typedef struct {
@@ -66,6 +70,9 @@ extern float stitchNavMaxLaunch;
 /* A nav ruler's pad switch (# nav pads 1): the field must include the
  * floating teleport volumes the ruler was drawn through. */
 extern int stitchNavPads;
+/* the lattice never reads the ruler's field (its hops and keys use the
+ * polyline projection), so it sets this to skip loading one */
+extern int stitchNavFieldOff;
 float *stitchBuildArc( const refPoint *refs, int refCount );
 float stitchProject( const refPoint *refs, const float *arc, int refCount,
 	int *seg, const float *origin, float *cross );
@@ -123,6 +130,8 @@ int hopGraphRollMode( const simWorld *w, const refPoint *refs, const float *arc,
 int hopGraphCrashed( void );
 /* slams the last hopGraphRoll counted; the lattice prices each one */
 int hopGraphSlamCount( void );
+/* read the hop env switches (and scan overbounce bands) before threads */
+void hopPrepare( const simWorld *w );
 /* the speed those slams removed along their own normals, ups */
 float hopGraphSlamLoss( void );
 

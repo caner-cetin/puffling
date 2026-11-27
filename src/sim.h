@@ -129,6 +129,7 @@ typedef struct {
 	qboolean rocketInFlight;
 	qboolean rocketPrestep;   /* the next move is fire_rocket's 50 ms prestep */
 	vec3_t rocketPos, rocketVel;
+	vec3_t rocketStart;     /* the missile's trBase, for the impact snap */
 } simPlayer;
 
 typedef struct {
@@ -245,6 +246,8 @@ void simTraceBox( trace_t *tr, const vec3_t start, const vec3_t end,
 /* The trigger brush boxes of a brush model: its trigger-content brushes
  * in the world list when the BSP model leaf holds a different brush, else
  * the model header as one box. Returns the box count. */
+int simLiquidBoxes( vec3_t *mins, vec3_t *maxs, int max );
+int simNearLiquid( const vec3_t point );
 int simModelTriggerBoxes( clipHandle_t handle, vec3_t *mins, vec3_t *maxs, int max );
 /* Engine traps the movement code calls; shim.c provides them. */
 void trap_SnapVector( float *v );
