@@ -465,6 +465,31 @@ static intptr_t SV_GameSystemCalls( intptr_t *args ) {
 	case G_ENTITY_CONTACTCAPSULE:
 		return SV_EntityContact( VMA(1), VMA(2), VMA(3), /*int capsule*/ qtrue );
 	case G_TRACE:
+		{
+			vec3_t *tstart = VMA( 2 ), *tend = VMA( 5 );
+			if ( tstart[0][0] > 7100.0f && tstart[0][0] < 7200.0f
+				&& tstart[0][2] > 3680.0f && tend[0][2] < 3670.0f ) {
+				static int shown;
+				if ( shown++ < 4 ) {
+					vec3_t *tmins = VMA( 3 ), *tmaxs = VMA( 4 );
+					Com_Printf( "TAS rocket trace: start %.3f %.3f %.3f end %.3f %.3f %.3f mins %.1f %.1f %.1f maxs %.1f %.1f %.1f\n",
+						(double)tstart[0][0], (double)tstart[0][1], (double)tstart[0][2],
+						(double)tend[0][0], (double)tend[0][1], (double)tend[0][2],
+						(double)tmins[0][0], (double)tmins[0][1], (double)tmins[0][2],
+						(double)tmaxs[0][0], (double)tmaxs[0][1], (double)tmaxs[0][2] );
+					SV_Trace( VMA(1), VMA(2), VMA(3), VMA(4), VMA(5), args[6], args[7], qfalse );
+					Com_Printf( "TAS rocket trace: endpos %.3f %.3f %.3f frac %.4f normal %.3f %.3f %.3f\n",
+						(double)( ( trace_t * )VMA( 1 ) )->endpos[0],
+						(double)( ( trace_t * )VMA( 1 ) )->endpos[1],
+						(double)( ( trace_t * )VMA( 1 ) )->endpos[2],
+						(double)( ( trace_t * )VMA( 1 ) )->fraction,
+						(double)( ( trace_t * )VMA( 1 ) )->plane.normal[0],
+						(double)( ( trace_t * )VMA( 1 ) )->plane.normal[1],
+						(double)( ( trace_t * )VMA( 1 ) )->plane.normal[2] );
+					return 0;
+				}
+			}
+		}
 		SV_Trace( VMA(1), VMA(2), VMA(3), VMA(4), VMA(5), args[6], args[7], /*int capsule*/ qfalse );
 		return 0;
 	case G_TRACECAPSULE:

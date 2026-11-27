@@ -54,7 +54,8 @@ int viewColumnFloors( float x, float y, float zTop, float zBottom, viewFloor *ou
 		VectorSet( a, x, y, z );
 		if ( !inAir( a ) ) { z -= 8.0f; continue; }
 		VectorSet( b, x, y, zBottom );
-		CM_BoxTrace( &tr, a, b, vec3_origin, vec3_origin, 0, MASK_PLAYERSOLID | CONTENTS_LAVA | CONTENTS_SLIME, qfalse );
+		/* the server trace, so a brush-entity mover top is a floor */
+		simTraceBox( &tr, a, b, vec3_origin, vec3_origin, MASK_PLAYERSOLID | CONTENTS_LAVA | CONTENTS_SLIME );
 		if ( tr.fraction >= 1.0f ) break;
 		out[n].z = tr.endpos[2];
 		out[n].nz = tr.plane.normal[2];
@@ -209,7 +210,7 @@ static void overlays( image *im, const simWorld *w, const viewOptions *o ) {
 		boxOutline( im, w->pushes[i].mins, w->pushes[i].maxs, 255, 0, 255 );
 	for ( i = 0; i < w->nHaste; i++ )
 		dot( im, w->hasteOrigins[i][0], w->hasteOrigins[i][1], w->hasteOrigins[i][2], 3, 255, 140, 0 );
-	if ( w->hasRLSpawn ) dot( im, w->rlOrigin[0], w->rlOrigin[1], w->rlOrigin[2], 3, 200, 0, 0 );
+	for ( i = 0; i < w->nRL; i++ ) dot( im, w->rlOrigins[i][0], w->rlOrigins[i][1], w->rlOrigins[i][2], 3, 200, 0, 0 );
 	if ( w->hasEnviroSpawn ) dot( im, w->enviroOrigin[0], w->enviroOrigin[1], w->enviroOrigin[2], 3, 0, 200, 0 );
 	dot( im, w->spawnOrigin[0], w->spawnOrigin[1], w->spawnOrigin[2], 4, 255, 255, 255 );
 

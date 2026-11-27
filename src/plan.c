@@ -182,7 +182,7 @@ static void planMakeParents( const char *path ) {
 	( void ) mkdir( dir, 0777 );
 }
 
-void planWrite( const plan *p, const char *path ) {
+static void planWritePrecision( const plan *p, const char *path, int exact ) {
 	FILE *f;
 	int i;
 	planMakeParents( path );
@@ -195,7 +195,8 @@ void planWrite( const plan *p, const char *path ) {
 		/* the state the plan was searched from. The engine ignores this
 		 * row (gate.c strips it and uses placeplayer); the simulator
 		 * starts here so a suffix replays move for move. */
-		fprintf( f, "spawn %.3f %.3f %.3f %.4f %.3f %.3f %.3f %d %d %d %d %d %d %d %d\n",
+		fprintf( f, exact ? "spawn %.9g %.9g %.9g %.9g %.9g %.9g %.9g %d %d %d %d %d %d %d %d\n"
+			: "spawn %.3f %.3f %.3f %.4f %.3f %.3f %.3f %d %d %d %d %d %d %d %d\n",
 			(double)(p->spawnOrigin[0]), (double)(p->spawnOrigin[1]), (double)(p->spawnOrigin[2]), (double)(p->spawnYaw),
 			(double)(p->spawnVelocity[0]), (double)(p->spawnVelocity[1]), (double)(p->spawnVelocity[2]),
 			p->spawnHaste ? 1 : 0, p->spawnJumpTime, p->spawnFlags, p->spawnPmTime,
@@ -204,23 +205,32 @@ void planWrite( const plan *p, const char *path ) {
 	for ( i = 0; i < p->count; i++ ) {
 		const planRow *r = &p->rows[i];
 		if ( r->ramp ) {
-			fprintf( f, "ramp %d %.3f %.3f %.3f %.3f %.3f %.3f %.4f %.4f %.4f %.4f\n",
+			fprintf( f, exact ? "ramp %d %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g\n"
+				: "ramp %d %.3f %.3f %.3f %.3f %.3f %.3f %.4f %.4f %.4f %.4f\n",
 				r->ticks, (double)(r->f0), (double)(r->f1), (double)(r->r0), (double)(r->r1), (double)(r->u0), (double)(r->u1), (double)(r->yaw0), (double)(r->yaw1), (double)(r->pitch0), (double)(r->pitch1) );
 		} else {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wfloat-equal"
 			/* An unset channel is exactly zero; the plan format omits it. */
 			if ( r->w0 != 0.0f )
-				fprintf( f, "input %d %d %d %d %.4f %.4f %d %d\n",
+				fprintf( f, exact ? "input %d %d %d %d %.9g %.9g %d %d\n" : "input %d %d %d %d %.4f %.4f %d %d\n",
 					r->ticks, ( int )r->f0, ( int )r->r0, ( int )r->u0, (double)(r->yaw0), (double)(r->pitch0), ( int )r->a0, ( int )r->w0 );
 			else if ( r->a0 != 0.0f )
-				fprintf( f, "input %d %d %d %d %.4f %.4f %d\n",
+				fprintf( f, exact ? "input %d %d %d %d %.9g %.9g %d\n" : "input %d %d %d %d %.4f %.4f %d\n",
 					r->ticks, ( int )r->f0, ( int )r->r0, ( int )r->u0, (double)(r->yaw0), (double)(r->pitch0), ( int )r->a0 );
 			else
-				fprintf( f, "input %d %d %d %d %.4f %.4f\n",
+				fprintf( f, exact ? "input %d %d %d %d %.9g %.9g\n" : "input %d %d %d %d %.4f %.4f\n",
 					r->ticks, ( int )r->f0, ( int )r->r0, ( int )r->u0, (double)(r->yaw0), (double)(r->pitch0) );
 #pragma clang diagnostic pop
 		}
 	}
 	fclose( f );
+}
+
+void planWrite( const plan *p, const char *path ) {
+	planWritePrecision( p, path, 0 );
+}
+
+void planWriteExact( const plan *p, const char *path ) {
+	planWritePrecision( p, path, 1 );
 }

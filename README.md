@@ -266,7 +266,8 @@ Run `puffling` with no arguments for the built-in usage list.
 | `nav` | Recast navigation graph; `--build` writes the cache |
 | `ruler` | automatic ruler from the collision model |
 | `platforms` | floors as platforms, real pmove flights, a landing-chain route |
-| `launch` | the slowest speed at which a launch lands, swept over speed and yaw |
+| `launch` | the slowest speed at which a launch lands, or an exact nav-edge policy replay |
+| `arc` | jump schedules from a point or a replayed prefix, including grounded CPM doubles |
 | `ob` | overbounce band survey or one exact walk-off test |
 | `windup` | windup search before the start line |
 | `prestart` | windup beam to the start line |
@@ -283,6 +284,49 @@ Run `puffling` with no arguments for the built-in usage list.
 | `course` | a beam from the world start through a refs line |
 
 `tools/survey.sh` ranks a list of BSPs by the `envelope` summary.
+
+A nav launch edge stores the policy that flew it: the view offset from the
+site heading (`steer`: 0 none, 1 back, 2 view +90, 3 view -90, 4 forward)
+and `pre` 1 when the jump press follows one ground tick. The ruler prints
+both on the `# launch at ...` line. Replay that edge exactly:
+
+    ./build/release/puffling launch build/data/kragle-funrun.bsp \
+      --from 6891 -3421 3672.125 --yaw 248 --speed 1400 --steer 2 --pre 0 \
+      --to 7083 -4813 3672.125 --trace --out build/plans/kragle-edge-1400-yaw248.tas
+
+The first form sweeps speed and yaw and finds the slowest landing. The
+`--steer`/`--pre` form flies one stored nav policy, prints the landing move
+and peak, checks `--to`, and can write the exact plan. A nav edge is a route
+link only after this replay lands on its node.
+
+A rocket jump at a ledge lip has to fire while the runner is still over the
+floor, so the launcher must be raised before the handover. `arc --prefix-weapon
+WP --prefix-weapon-from T` selects the weapon from prefix tick T, and `lattice
+--cut-tick N` hands over at an exact prefix tick instead of a ruler arc. The
+simulator models every `weapon_rocketlauncher` pickup and `fire_rocket`'s 900
+ups and 50 ms missile prestep; see `data/kragle-rl-chute.md` for the kragle
+measurement.
+
+For a launch from an existing run, replay the prefix instead of reconstructing
+its speed and heading:
+
+    ./build/release/puffling arc build/data/kragle-funrun.bsp \
+      --prefix build/plans/kragle-arc-windup.tas --prefix-ticks 512 --yaw -2 \
+      --policies --jump-ticks 8 --jump2-ticks 12 --require-double \
+      --bounce --strafe --box -4176 -3824 -9152 -8768 2515 2575 \
+      --csv build/plans/launch-policies.csv --out build/plans/kragle-arc-leg1.tas
+
+Count `--prefix-ticks` in plan commands, excluding the simulator's 200-move
+spawn settle. The cut must be alive, unfinished and grounded. With
+`--policies`, enumerate first presses at ticks `0..jump-ticks-1` and second
+presses `1..jump2-ticks` after each first press. Without `--strafe`, enumerate
+the five fixed air controls. With it, use the analytic air-strafe. Select the
+fastest grounded landing inside `--box`, retaining the real velocity, haste,
+jump-held flag and timers. Use `--require-double` to require a fired grounded
+double within the CPM window. Read every policy's landing, window and double
+count in the CSV. The output includes the prefix and the selected continuation,
+with round-trip float precision. Use `--jump1` and `--jump2` without `--policies`
+to replay a selected schedule.
 
 The search and debug switches are environment variables, documented by the
 code that reads them. The common ones are `PUFFLING_VERBOSE`,

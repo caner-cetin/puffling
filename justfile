@@ -52,18 +52,6 @@ data:
 # The old name for `just data`.
 tas-data: data
 
-# The entity table: teleport boxes and destinations, the bobbing movers and
-# their exact brushes, water, damage volumes and every pickup.
-tas-entities map='kragle-funrun': tas-sim
-    ./build/release/puffling entities build/data/{{map}}.bsp
-
-# The platform graph report with the quick sweep (8 headings, 3 speeds).
-# The build is cached under .cache/platforms/ after the first run.
-tas-platforms map='kragle-funrun': tas-sim
-    mkdir -p build/plans
-    ./build/release/puffling platforms build/data/{{map}}.bsp --threads 8 \
-      --sweep-quick --report build/plans/{{map}}-platforms.md
-
 # --- plans ---
 
 # Full sim pipeline for a course: automatic ruler, search, refinement,

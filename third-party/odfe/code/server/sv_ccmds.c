@@ -1203,6 +1203,35 @@ int SV_Strlen( const char *str ) {
 
 /*
 ================
+SV_TasTrace_f
+================
+A private TAS probe: the server trace, which clips brush entities, from
+one player-box origin to another. The simulator's world-only trace could
+not see the func_bobbing movers; this prints the engine's end point and
+the entity that stopped it.
+*/
+static void SV_TasTrace_f( void ) {
+	vec3_t start, end, mins = { -15, -15, -24 }, maxs = { 15, 15, 32 };
+	trace_t tr;
+	if ( Cmd_Argc() != 7 ) {
+		Com_Printf( "usage: tas_trace x0 y0 z0 x1 y1 z1\n" );
+		return;
+	}
+	start[0] = ( float )atof( Cmd_Argv( 1 ) );
+	start[1] = ( float )atof( Cmd_Argv( 2 ) );
+	start[2] = ( float )atof( Cmd_Argv( 3 ) );
+	end[0] = ( float )atof( Cmd_Argv( 4 ) );
+	end[1] = ( float )atof( Cmd_Argv( 5 ) );
+	end[2] = ( float )atof( Cmd_Argv( 6 ) );
+	SV_Trace( &tr, start, mins, maxs, end, ENTITYNUM_NONE, MASK_PLAYERSOLID, qfalse );
+	Com_Printf( "TAS trace: frac %.4f end %.3f %.3f %.3f normal %.3f %.3f %.3f entity %d contents %d startsolid %d\n",
+		(double)tr.fraction, (double)tr.endpos[0], (double)tr.endpos[1], (double)tr.endpos[2],
+		(double)tr.plane.normal[0], (double)tr.plane.normal[1], (double)tr.plane.normal[2],
+		tr.entityNum, tr.contents, tr.startsolid );
+}
+
+/*
+================
 SV_Status_f
 ================
 */
@@ -1574,6 +1603,7 @@ void SV_AddOperatorCommands( void ) {
 	Cmd_AddCommand ("kicknum", SV_KickNum_f);
 	Cmd_AddCommand ("clientkick", SV_KickNum_f); // Legacy command
 	Cmd_AddCommand ("status", SV_Status_f);
+	Cmd_AddCommand ("tas_trace", SV_TasTrace_f);
 	Cmd_AddCommand ("dumpuser", SV_DumpUser_f);
 	Cmd_AddCommand ("map_restart", SV_MapRestart_f);
 	Cmd_AddCommand ("sectorlist", SV_SectorList_f);

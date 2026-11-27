@@ -260,3 +260,223 @@ the headings 0, +-45 and +-50 degrees, a one-tick ground run and the
 the honest 1600 ruler at HEAD still reports:
 
     nav: the finish is unreachable from the route start (-9469 -8957 2448)
+
+## The lip launch, measured with `puffling arc`
+
+The 1400 figure above is a nav ladder rung, not a requirement. The ladder
+is 500, 800, 1100, 1400, ...; 1100 missed, so nav recorded 1400. The old
+launch tool could not see the real threshold either: it stopped a flight at
+160 ticks (1.28 s), and a ramp jump from this lip is airborne for about
+1.85 s. The tool also takes the player origin, not the floor.
+
+`puffling arc` flies one takeoff with the jump schedule as a parameter, for
+600 ticks, and reports where it lands. The origin is the floor plus 24.125,
+the same convention as nav's launch sites. Run from the windup's own
+handover line, aimed east at platform 39/40 (x -4176..-3824, y -9152..-8768,
+floor z 2497..2541):
+
+    ./build/release/puffling arc build/data/kragle-funrun.bsp \
+      --from -5947 -9059 2563.5 --yaw 0 \
+      --min 1140 --max 1150 --step 1 --jump-ticks 10 --ticks 600 \
+      --box -4176 -3824 -9152 -8768 2515 2575
+
+The flights jump on tick 1, ride the ramp, and take off with about 956 ups
+horizontal and 683 ups vertical at 1,142. Results:
+
+| arc | slowest entry that lands |
+|---|---|
+| flat single, from the lip catwalk (-5832 -9059 2612) | 1900 ups |
+| ramp single, windup handover line (-5947 -9059 2563.5) | **1142 ups** |
+| ramp single, windup's best site (-5966 -8881 2556) | 1160 ups |
+| ramp single, nav's site (-5871.4 -8781 2598), jump tick 0 | about 1470 ups |
+| ramp single, nav's site, jump tick 1 | **1100 ups** |
+| ramp plus a second jump press | same as ramp single |
+
+The last two rows isolate the cause. `launchFly` with `pre=0` presses jump
+on the first tick, before `PM_WalkMove` has ridden the slope; the jump gets
+270 ups of lift and no redirect. With `pre=1`, one ground tick converts
+about 410 ups of horizontal speed into vertical on the 23-degree ramp, and
+the jump adds 270 on top: takeoff 959 horizontal, 684 vertical. That is the
+difference between 1,470 and 1,100. The default ramp-top site uses `pre=0`;
+only the opt-in `PUFFLING_NAV_RAMP_FAN` builds `pre=1`.
+
+The second jump does nothing here. `PM_CheckJump` is called only from
+`PM_WalkMove`, and the runner is airborne from tick 1 to tick 231; an air
+press is ignored. There is no step or ramp inside the 400 ms window to
+land on, so the CPM double jump cannot extend this gap.
+
+The windup's reproduced handover state is **1025 ups** at -6193.737
+-8863.147 (vx 1024, vy 32; the optimizer's printed 1038 is the score
+before the 16-bit snap). The standalone arc reads 1038 and injects the
+velocity along its yaw, so its 1156 landing is optimistic: the real
+state's velocity heading is 1.77 degrees, and a full plan that appends the
+launch rows to the windup lands at -4078.9 -8954.4 with **1098 ups**.
+
+The launch's yaw sets the landing lane. The natural 1.77 lands at
+y -8778, ten units from platform 40's north edge; yaw -3 lands at
+y -8954, the lane's centre, and costs about 50 ups. The aligned leg is
+build/plans/kragle-leg1-aligned.tas; the rollout is 1069 moves, 8552 ms,
+ending at -4078.91 -8954.44 2554.37 with 1098.00 ups.
+
+The two middle gaps, measured with `puffling arc`:
+
+| gap | bare threshold | carried |
+|---|---|---|
+| 40 to 41, from the leg's mid-ramp landing | about 1170 | 1098 |
+| 41 to 42, from 41's east edge | 1175 | about 1050 |
+
+The chain has now been flown from the swept platform edges. The swept
+path 40 to 41 to 42 is 5 waypoints over 2 edges, and the chain's own beam
+answers the first gap: from the seed at 1098 the hop reaches about 1013
+of the 1071 units to platform 41. The best states peak at z 2594 on the
+ramp's east edge (x -3848) and die over the gap. The east-edge launch
+that costs 1000 needs a 247-unit ground run, and at 1098 the floor
+friction takes about 52 ups a tick, so the run arrives far too slow. The
+41-to-42 gap was not reached; its bare threshold is 1175.
+
+The rocket launcher is on the far side of that gap. The map has three
+RLs at (6880/7008/7136, -1696, 3696) over a ledge that stands at 3672.1
+(the floor is 3648). The arc tool can now stand still for the 450 ms
+raise, jump and fire: the boost takes vz from 150 to 482, peaks at
+z 3866.6, and lands back on the ledge at tick 273. The start side cannot
+reach the ledge while 40-to-41 fails, so the rocket jump is not the
+start-side mechanism.
+
+The remaining lever is the launch: 1098 against about 1150 to 1170 for
+the 40-to-41 hop. The windup reaches 1214 on the flat but cannot carry it
+to the edge; the edge handover is 1025. That is a windup problem, not a
+new technique.
+
+
+## Last-hop carry: 40 to 41 to 42 reached
+
+Measured from `036e97c` on `kragle-arc`, CPM 8 ms, gravity 800,
+`df_promode 1`, rules key `df19125-cpm-8ms-v1`. All suffixes below were
+written by `puffling arc`, from replayed windup states.
+
+### Corridor measurement
+
+The first pass replayed 61 flat grounded cuts from x -7000..-6170 across
+seven existing plans. It enumerated first presses 0..45, headings
+-12/-6/0/6/12, five fixed air controls and analytic air-strafe: 84,180
+policies. The handover box was x -6230..-5824, y -9152..-8768,
+z 2470..2620. Follow-up launch sweeps used `--bounce`, second presses
+and `--require-double`.
+
+| source | flat cuts | best grounded handover speed | handover x y z |
+|---|---:|---:|---|
+| windup-to-lip | 4 | 1239.16 | -6057.675 -9097.188 2516.576 |
+| windup-hops | 2 | 1051.18 | -6193.890 -8977.900 2472.125 |
+| windup-flat-w1024 | 3 | 1007.69 | -6115.461 -9059.742 2491.197 |
+| windup-flat-w1536 | 46 | 1226.51 | -6062.724 -8814.396 2514.483 |
+| windup-flat-w512 | 2 | 1027.46 | -6203.055 -8807.170 2472.125 |
+| windup-w1024 | 2 | 1114.02 | -6060.608 -8784.481 2515.229 |
+| windup-opt-6194 | 2 | 1027.46 | -6203.055 -8807.170 2472.125 |
+
+These are maxima of this measured policy set, not global ceilings.
+The raw CSVs/logs are `build/plans/corridor-*`; the compact summary is
+`build/plans/kragle-last-hop-corridor-summary.sexp`.
+
+The fastest handover retains the first 482 commands of `windup-to-lip.tas`:
+row 481 is the recorded 1214.300-ups state, velocity (1205 -150 0).
+An immediate jump with analytic air-strafe toward yaw 6 contacts the ramp
+after 58 moves at (-6057.675 -9097.188 2516.576), velocity
+(1234 113 -78), **1239.163 ups**, grounded. The full prefix is
+`build/plans/corridor-windup-to-lip-481-y6-s-edge.tas`.
+
+The successful two-gap plan instead retains 451 commands of
+`windup-flat-w1536.tas`. Its row 450 is grounded at
+(-6649.677 -8917.228 2472.125), velocity (1203 157 0), **1213.202 ups**.
+Jump immediately, yaw 12, air forward. After 61 moves the ramp handover is
+**1226.511 ups**. Both handovers have expired old double windows.
+These are ramp contacts, not friction-heavy runs to the flat edge.
+
+### Grounded double and full replay
+
+From the selected ramp contact, press at tick 0, then tick 4, with yaw -2
+and analytic air-strafe. The trace at tick 0 is grounded, vz 485, jump
+timer 400. Tick 3 is grounded, vz 418, timer 376. The tick-4 press fires
+from `PM_WalkMove`: vz 782, timer 400, airborne. This is a real grounded
+double. Evidence: `build/plans/true-ramp-double-trace.log`.
+
+| grounded handover | plan commands | position x y z | velocity x y z | speed |
+|---|---:|---|---|---:|
+| windup to ramp | 512 | -6062.724 -8814.396 2514.483 | 1203 239 -96 | 1226.511 |
+| launch to 40 | 780 | -3831.118 -8871.234 2521.142 | 1192 -28 -159 | 1192.329 |
+| 40 to 41 | 890 | -2758.135 -8887.564 2468.166 | 1247 -10 -390 | 1247.040 |
+| 41 to 42 | 980 | -1848.032 -8962.483 2468.125 | 1287 -99 0 | 1290.802 |
+
+Landing on 40 just 7.118 units before its east edge avoids the old
+247-unit ground run. Jump immediately toward yaw 0 to reach 41. The
+extra tick-1 press does not fire a double. That flight lands 6.135 units
+before 41's east edge. Jump immediately toward yaw -6 to reach 42 near
+the lane centre.
+
+The complete plans are `build/plans/kragle-arc-windup.tas`,
+`build/plans/kragle-arc-leg1.tas`, `build/plans/kragle-arc-to41.tas` and
+`build/plans/kragle-arc-to42.tas`. Matching `.csv` files come from rollout.
+The final plan rolls **1180 moves, 9440 ms**, including the simulator's
+200-move settle, with `started 1 finished 0 dead 0`. This is a movement
+result through 42, not a finished course. No engine gate or rocket work
+was run.
+
+### Reproduction
+
+Prefix tick counts exclude the 200 settling moves. From this worktree:
+
+    p=./build/release/puffling
+    bsp=build/data/kragle-funrun.bsp
+    "$p" arc "$bsp" --prefix build/plans/windup-flat-w1536.tas \
+      --prefix-ticks 451 --yaw 12 --jump1 0 --air 1 \
+      --box -6230 -5824 -9152 -8768 2470 2620 \
+      --out build/plans/kragle-arc-windup.tas
+    "$p" arc "$bsp" --prefix build/plans/kragle-arc-windup.tas \
+      --prefix-ticks 512 --yaw -2 --jump1 0 --jump2 4 --bounce --strafe \
+      --box -4176 -3824 -9152 -8768 2515 2575 \
+      --out build/plans/kragle-arc-leg1.tas
+    "$p" arc "$bsp" --prefix build/plans/kragle-arc-leg1.tas \
+      --prefix-ticks 780 --yaw 0 --jump1 0 --jump2 1 --bounce --strafe \
+      --box -3008 -2752 -9152 -8768 2460 2480 \
+      --out build/plans/kragle-arc-to41.tas
+    "$p" arc "$bsp" --prefix build/plans/kragle-arc-to41.tas \
+      --prefix-ticks 890 --yaw -6 --jump1 0 --strafe \
+      --box -1920 -1536 -9152 -8768 2460 2480 \
+      --out build/plans/kragle-arc-to42.tas
+    "$p" rollout "$bsp" build/plans/kragle-arc-to42.tas \
+      --csv build/plans/kragle-arc-to42.csv
+
+The swept judge also lands both gaps from the selected 1192-ups launch:
+
+    script -q /dev/null ./build/release/puffling platforms \
+      build/data/kragle-funrun.bsp --chain build/plans/kragle-double-fast-chain.tas \
+      --chain-seed build/plans/kragle-arc-leg1.tas --chain-seed-ticks 980 \
+      --chain-sweep --chain-goal 42 --chain-partial 6 \
+      --chain-max-speed 1600 --chain-loud
+
+`build/plans/kragle-double-fast-chain.log` records its own accepted
+40-to-41 landing at (-2742 -9040 2468), **1305 ups**, and 41-to-42 at
+(-1791 -9152 2468), **1382 ups**. It returns `no complete chain`: the
+six-edge request neither finishes the course nor reaches six hops.
+Repeating with `--chain-partial 2` saves
+`build/plans/kragle-arc-judge-to42.tas`; rollout ends at
+(-1790.74 -9152.29 2468.12), **1381.60 ups**, alive on 42 after 1180 moves.
+The arc plan above is the lane-centred result.
+
+Build, `./build/release/puffling_tests` and `just tas-test` pass **17/17**,
+including the added round-trip float serialization test. Prefix arc
+outputs preserve the complete replay state and float commands. The
+policy CSV reports the actual double count. Physics and compare tolerance
+were not changed.
+
+## Beyond 42: current frontier
+
+The run now continues from 42 through 44, old 61, old 79, old 83, old 90 and
+old 80, each step an engine-gated plan at 0.02 tolerance. The next failing
+gap is old 80's south lip to platform 77: **1770 ups** are needed there and
+the engine-clear route carries **750**, a **1020-ups** shortfall. Every
+short flight at that gap falls into a net that teleports to
+(-4192 928 3176) and lands on old 90.
+
+Full measurements, plan paths, gate directories and the two source fixes
+(post-teleport absolute headings, lattice walk-edge replay budget) are in
+`data/kragle-after42.md`.

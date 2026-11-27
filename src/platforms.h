@@ -131,11 +131,8 @@ typedef struct {
 	float hSpeed;           /* speed the distance heuristic divides by */
 	int maxExpand;          /* A* expansion cap */
 	float startSpeed;       /* speed the free windup crosses the line at */
-	float startMargin;      /* how far before the start box a seed may stand */
 	int useNav;
-	int useCache;            /* load a previous build from .cache/platforms */
 	int wallTurns;          /* add the chosen-wall-turn edge (off by default) */
-	int sweepQuick;         /* the report sweep: 8 headings and 3 speeds */
 	float wallRange;        /* farthest wall a turn aims at, units */
 	int wallAims;           /* hit points tried along a face (odd is best) */
 	int verbose;
@@ -153,6 +150,12 @@ typedef struct {
 	int partialEdges;       /* write the best chain after this many edges (0: all) */
 	const char *seed;       /* a plan to resume from instead of a windup */
 	int seedTicks;
+	const char *ruler;      /* a tool-generated line to guide the chain */
+	int sweep;              /* build the line from the swept platform edges */
+	int goalPlat;           /* stop the swept path at this platform, -1 finish */
+	float goalPoint[3];     /* or at the platform nearest this point */
+	int hasGoalPoint;
+	float maxSpeed;         /* ignore swept edges slower than this */
 	int verbose;
 } platChainCfg;
 
@@ -164,6 +167,14 @@ int platChain( platWorld *pw, const platChainCfg *cfg, const char *planOut,
 
 void platDefaults( platParams *p );
 platWorld *platBuild( const simWorld *w, const platParams *p );
+/* Open the build and sweep cache for these parameters, or NULL. */
+platWorld *platCacheLoad( const simWorld *w, const platParams *p, int sweep );
+/* Write the built world and, when sweep is set, its swept edges. */
+int platCacheWrite( platWorld *pw, int sweep );
+/* Release an mmapped world; platFree calls this for a cached one. */
+void platCacheFree( platWorld *pw );
+/* Tell the kernel whether the next pass is a random search or linear. */
+void platCacheAdvise( platWorld *pw, int random );
 void platFree( platWorld *pw );
 
 int platCellCount( const platWorld *pw );

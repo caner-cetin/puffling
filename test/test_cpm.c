@@ -79,6 +79,11 @@ static void testStrafeYawAndProjection( void ) {
 	TEST_ASSERT_DOUBLE_WITHIN( 1e-4, 0.0,
 		( double ) cpmActStrafeProjection( &ps, 1, 0.0f )
 			- ( double ) cpmActStrafeProjection( &ps, 1, 0.0f ) );
+	/* A teleport delta does not rotate an absolute TAS heading. */
+	ps.delta_angles[YAW] = ANGLE2SHORT( 90.0f );
+	TEST_ASSERT_DOUBLE_WITHIN( 1e-4, 200.0,
+		( double ) cpmActStrafeProjection( &ps, 1, 0.0f ) );
+	ps.delta_angles[YAW] = 0;
 
 	/* the inversion puts wishdir on the wanted velocity change */
 	{

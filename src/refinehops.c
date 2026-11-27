@@ -9,6 +9,7 @@
  * unfinished and dies. */
 #include "refine.h"
 #include "par.h"
+#include "verify.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -62,6 +63,157 @@ static int hopWindMode;
 static float hopWindLipX, hopWindLipY;
 static float hopWindSpeed, hopWindX, hopWindY;
 static int hopWindHaste;
+
+/* ---- hop-state control points ---- */
+/* The time CEM above changes only the flight's hold/press/yaw. The two
+ * kragle losses are ground-run contacts, so this pass moves the run-up:
+ * a hop's takeoff is shifted by inserting or deleting ground ticks at
+ * the start of its run-up, and the rocket's fire tick is moved inside
+ * its hop. Every candidate is a full sim run timed by simRunTimeMs; the
+ * plan is only replaced when the candidate finishes sooner. */
+
+static plan hopCopy( const plan *src ) {
+	plan d = *src;
+	size_t cap = ( size_t )src->count + 64;
+	d.rows = malloc( cap * sizeof( planRow ) );
+	if ( !d.rows ) { fprintf( stderr, "hop-shift: out of memory\n" ); exit( 1 ); }
+	if ( src->count ) memcpy( d.rows, src->rows, ( size_t )src->count * sizeof( planRow ) );
+	d.cap = ( int )cap;
+	return d;
+}
+
+static void hopInsert( plan *p, int at, int n, const planRow *row ) {
+	if ( at < 0 ) at = 0;
+	if ( at > p->count ) at = p->count;
+	if ( p->count + n > p->cap ) {
+		p->cap = ( p->count + n ) * 2 + 64;
+		p->rows = realloc( p->rows, ( size_t )p->cap * sizeof( planRow ) );
+		if ( !p->rows ) { fprintf( stderr, "hop-shift: out of memory\n" ); exit( 1 ); }
+	}
+	memmove( &p->rows[at + n], &p->rows[at], ( size_t )( p->count - at ) * sizeof( planRow ) );
+	for ( int i = 0; i < n; i++ ) p->rows[at + i] = *row;
+	p->count += n;
+}
+
+static void hopDelete( plan *p, int at, int n ) {
+	if ( at < 0 ) at = 0;
+	if ( at + n > p->count ) n = p->count - at;
+	if ( n <= 0 ) return;
+	memmove( &p->rows[at], &p->rows[at + n], ( size_t )( p->count - at - n ) * sizeof( planRow ) );
+	p->count -= n;
+}
+
+static float hopTime( const simWorld *w, const plan *pl ) {
+	simPlayer p;
+	simPlanInitPlayer( w, pl, &p );
+	simRunPlan( w, pl, &p, NULL, NULL, NULL, 0 );
+	{
+		int ms = simRunTimeMs( &p );
+		return p.finished ? ( float )ms : 1.0e9f;
+	}
+}
+
+static int hopSpansOf( const simWorld *w, const plan *pl, hopSpan *hops, int max ) {
+	simPlayer p;
+	int wasGround = qtrue, n = 0, t;
+	simInitPlayer( w, &p );
+	for ( t = 0; t < pl->count && n < max; t++ ) {
+		const planRow *r = &pl->rows[t];
+		simCmd cmd; memset( &cmd, 0, sizeof( cmd ) );
+		int grounded;
+		cmd.forward = ( int )r->f0;
+		cmd.right = ( int )r->r0;
+		cmd.up = ( int )r->u0;
+		cmd.yaw = r->yaw0;
+		cmd.pitch = 0;
+		simStep( w, &p, &cmd );
+		grounded = simGrounded( &p.ps );
+		if ( wasGround && !grounded && p.ps.velocity[2] > 100 ) hops[n].takeoff = t;
+		if ( !wasGround && grounded && t > hops[n].takeoff && hops[n].takeoff > 0 ) {
+			hops[n].landing = t;
+			if ( hops[n].landing - hops[n].takeoff > 6 ) n++;
+		}
+		wasGround = grounded;
+		if ( p.finished ) break;
+	}
+	return n;
+}
+
+static int hopShiftPass( const simWorld *w, plan *pl, int maxShift ) {
+	float best = hopTime( w, pl ), t0 = best;
+	int round, h, fire, bestD;
+	hopSpan hops[512];
+	int n = hopSpansOf( w, pl, hops, 512 );
+	printf( "hop-shift: %d flights, base %.0f ms\n", n, (double)best );
+	for ( round = 0; round < 2; round++ ) {
+		for ( h = 0; h < n; h++ ) {
+			int at = hops[h].takeoff - 8;
+			int minAt = h > 0 ? hops[h].landing + 1 : 0;
+			plan bestPlan; float bestT = hopTime( w, pl );
+			if ( at < minAt ) at = minAt;
+			if ( at >= hops[h].takeoff ) continue;
+			memset( &bestPlan, 0, sizeof( bestPlan ) );
+			bestD = 0;
+			for ( int d = -maxShift; d <= maxShift; d++ ) {
+				plan c;
+				float t;
+				if ( !d ) continue;
+				if ( d < 0 && -d > hops[h].takeoff - at ) continue;
+				c = hopCopy( pl );
+				if ( d > 0 ) hopInsert( &c, at, d, &c.rows[at] );
+				else hopDelete( &c, at, -d );
+				t = hopTime( w, &c );
+				if ( t < bestT ) {
+					bestT = t;
+					if ( bestPlan.rows ) planFree( &bestPlan );
+					bestPlan = c;
+					bestD = d;
+				} else planFree( &c );
+			}
+			if ( bestD ) {
+				planFree( pl );
+				*pl = bestPlan;
+				best = bestT;
+				printf( "hop-shift: hop %d at %d delta %+d -> %.0f ms\n", h, at, bestD, (double)best );
+				n = hopSpansOf( w, pl, hops, 512 );
+				h = -1;   /* spans moved; restart the sweep */
+			}
+		}
+	}
+	/* the 77 fire tick: move the attack inside its hop, not the run-up */
+	fire = -1;
+	for ( h = 0; h < pl->count; h++ )
+		if ( pl->rows[h].a0 > 0.5f && pl->rows[h].w0 > 4.5f && pl->rows[h].w0 < 5.5f ) { fire = h; break; }
+	if ( fire >= 0 ) {
+		plan bestPlan; float bestT = hopTime( w, pl );
+		memset( &bestPlan, 0, sizeof( bestPlan ) );
+		bestD = 0;
+		for ( int d = -2; d <= 4; d++ ) {
+			plan c;
+			float t;
+			int to = fire + d;
+			if ( !d || to < 0 || to >= pl->count ) continue;
+			c = hopCopy( pl );
+			c.rows[to].a0 = 1; c.rows[to].w0 = 5;
+			c.rows[fire].a0 = 0;
+			t = hopTime( w, &c );
+			if ( t < bestT ) {
+				bestT = t;
+				if ( bestPlan.rows ) planFree( &bestPlan );
+				bestPlan = c;
+				bestD = d;
+			} else planFree( &c );
+		}
+		if ( bestD ) {
+			planFree( pl );
+			*pl = bestPlan;
+			best = bestT;
+			printf( "hop-shift: fire %d delta %+d -> %.0f ms\n", fire, bestD, (double)best );
+		}
+	}
+	printf( "hop-shift: %.0f -> %.0f ms\n", (double)t0, (double)best );
+	return ( int )best;
+}
 
 /* restore every flight's original values, then rewrite only the flights
  * whose deltas are nonzero; rBase/pBase came from the originals, so the
@@ -260,6 +412,7 @@ int refineHops( const simWorld *w, plan *pl, int pop, int iters ) {
 	float best, baseFit;
 	int wasGround = qtrue;
 
+	hopShiftPass( w, pl, 8 );
 	hops = malloc( 512 * sizeof( hopSpan ) );
 	ctx.hopCount = 0;
 	simInitPlayer( w, &p );

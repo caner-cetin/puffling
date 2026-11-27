@@ -73,7 +73,6 @@ add_executable(puffling
 	src/sha256.c
 	src/shim.c
 	src/sim.c
-	src/entities.c
 	src/plan.c
 	src/search.c
 	src/beamlogic.c
@@ -96,7 +95,9 @@ add_executable(puffling
 	src/navgeom.c
 	src/envelope.c
 	src/launch.c
+	src/arc.c
 	src/platforms.c
+	src/platcache.c
 	src/platroute.c
 	src/platwalls.c
 	src/platchain.c

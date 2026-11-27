@@ -1134,6 +1134,12 @@ int gateMain( int argc, char **argv ) {
 	else if ( getenv( "MOVEMENT_DATA" ) && *getenv( "MOVEMENT_DATA" ) )
 		snprintf( movement, sizeof( movement ), "%s", getenv( "MOVEMENT_DATA" ) );
 	else joinPath( movement, sizeof( movement ), root, "gamedata/movement" );
+	/* The client starts in the gate work directory, not the caller's cwd. */
+	{
+		char resolved[PATH_MAX];
+		if ( realpath( movement, resolved ) )
+			snprintf( movement, sizeof( movement ), "%s", resolved );
+	}
 	joinPath( basePath, sizeof( basePath ), movement, "current" );
 	/* Local TAS only: the retail baseq3 packs are gitignored and never
 	 * distributed; without them the defrag core carries the assets. */

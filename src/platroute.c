@@ -380,7 +380,6 @@ int platLookupFlight( platWorld *pw, int site, int heading, int speedIdx, int mo
 /* ---- the sweep: the platform graph for the report and the picture ---- */
 
 static const int sweepSpeeds[] = { 0, 4, 8, 12 };      /* 320, 640, 1000, 1500 */
-static const int sweepSpeedsQuick[] = { 0, 8, 12 };    /* 320, 1000, 1500 */
 static const int sweepModes[] = { 0, NSTEER };          /* jump, fall; straight */
 #define SWEEP_PER_HEADING ( int )( ( sizeof( sweepSpeeds ) / sizeof( int ) ) * ( sizeof( sweepModes ) / sizeof( int ) ) )
 
@@ -390,9 +389,6 @@ typedef struct {
 	const int *sites;
 	int nSites;
 	platFlight *out;          /* nSites * FLIGHT_HEADINGS * SWEEP_PER_HEADING */
-	const int *speeds;
-	int nSpeeds;
-	int headingStep;
 } sweepJob;
 
 /* a heading leaves the platform when the floor 40 units along it is
@@ -413,9 +409,9 @@ static void *sweepWorker( void *arg ) {
 	if ( j->tid > 0 ) cmStamp = ( j->tid + 1 ) << 28;
 	for ( i = j->tid; i < j->nSites; i += j->threads ) {
 		const platCell *c = &j->pw->cells[j->pw->sites[j->sites[i]].cell];
-		for ( h = 0; h < FLIGHT_HEADINGS; h += j->headingStep ) {
+		for ( h = 0; h < FLIGHT_HEADINGS; h++ ) {
 			int ok = outward( j->pw, c, h ), q = 0;
-			for ( a = 0; a < j->nSpeeds; a++ )
+			for ( a = 0; a < ( int )( sizeof( sweepSpeeds ) / sizeof( int ) ); a++ )
 				for ( b = 0; b < ( int )( sizeof( sweepModes ) / sizeof( int ) ); b++, q++ ) {
 					platFlight *f = &j->out[( ( size_t )i * FLIGHT_HEADINGS + h ) * SWEEP_PER_HEADING + q];
 					if ( !ok ) {
@@ -425,7 +421,7 @@ static void *sweepWorker( void *arg ) {
 						f->site = -1;
 						continue;
 					}
-					platFly( j->pw, j->sites[i], h, j->speeds[a], sweepModes[b], f, NULL, 0, NULL );
+					platFly( j->pw, j->sites[i], h, sweepSpeeds[a], sweepModes[b], f, NULL, 0, NULL );
 				}
 		}
 	}
@@ -436,6 +432,25 @@ static int cmpEdge( const void *a, const void *b ) {
 	const platEdge *x = a, *y = b;
 	if ( x->from != y->from ) return x->from - y->from;
 	return x->to - y->to;
+}
+
+/* the highest cell at or below a teleport destination; the destination
+ * origin floats above the floor the game drops the player onto */
+static int platCellBelow( const platWorld *pw, const float *o ) {
+	int ix = ( int )floorf( ( o[0] - pw->x0 ) / pw->prm.cell );
+	int iy = ( int )floorf( ( o[1] - pw->y0 ) / pw->prm.cell );
+	int dx, dy, best = -1;
+	float bz = -1e9f;
+	for ( dy = -1; dy <= 1; dy++ )
+		for ( dx = -1; dx <= 1; dx++ ) {
+			int x = ix + dx, y = iy + dy, k;
+			if ( x < 0 || y < 0 || x >= pw->nx || y >= pw->ny ) continue;
+			for ( k = pw->colStart[y * pw->nx + x]; k < pw->colStart[y * pw->nx + x + 1]; k++ ) {
+				const platCell *c = &pw->cells[k];
+				if ( c->z <= o[2] + 8.0f && c->z > bz ) { bz = c->z; best = k; }
+			}
+		}
+	return best;
 }
 
 void platSweep( platWorld *pw ) {
@@ -453,7 +468,6 @@ void platSweep( platWorld *pw ) {
 		if ( pw->sites[i].launch ) sites[n++] = i;
 	total = ( size_t )n * FLIGHT_HEADINGS * SWEEP_PER_HEADING;
 	out = malloc( ( total ? total : 1 ) * sizeof( platFlight ) );
-	for ( size_t q = 0; q < total; q++ ) out[q].site = -1;
 	for ( t = 0; t < threads; t++ ) {
 		jobs[t].pw = pw;
 		jobs[t].tid = t;
@@ -461,10 +475,6 @@ void platSweep( platWorld *pw ) {
 		jobs[t].sites = sites;
 		jobs[t].nSites = n;
 		jobs[t].out = out;
-		jobs[t].speeds = pw->prm.sweepQuick ? sweepSpeedsQuick : sweepSpeeds;
-		jobs[t].nSpeeds = pw->prm.sweepQuick ? ( int )( sizeof( sweepSpeedsQuick ) / sizeof( int ) )
-			: ( int )( sizeof( sweepSpeeds ) / sizeof( int ) );
-		jobs[t].headingStep = pw->prm.sweepQuick ? 4 : 1;
 	}
 	for ( t = 1; t < threads; t++ ) pthread_create( &tid[t], NULL, sweepWorker, &jobs[t] );
 	sweepWorker( &jobs[0] );
@@ -566,6 +576,59 @@ void platSweep( platWorld *pw ) {
 				if ( sc->y > ed->lmaxs[1] ) ed->lmaxs[1] = sc->y;
 			}
 		}
+	}
+	/* teleport nets: a trigger volume joins the floor under it to the
+	 * destination floor, independent of speed and heading */
+	if ( pw->w->nTeleports > 0 ) {
+		int tcap = pw->nEdges + pw->w->nTeleports + 8;
+		pw->edges = realloc( pw->edges, ( size_t )tcap * sizeof( platEdge ) );
+	}
+	for ( int ti = 0; ti < pw->w->nTeleports; ti++ ) {
+		const simTeleport *t = &pw->w->teleports[ti];
+		float o[3], d[3];
+		int tc, dc, from, to;
+		platEdge *ed;
+		o[0] = ( t->mins[0] + t->maxs[0] ) * 0.5f;
+		o[1] = ( t->mins[1] + t->maxs[1] ) * 0.5f;
+		o[2] = t->boxMaxs[0][2];
+		/* the player drops into the trigger from the lowest platform
+		 * above it; that platform is the edge's from side, and a reset
+		 * back onto the same platform is a valid self edge */
+		{
+			int ix = ( int )floorf( ( o[0] - pw->x0 ) / pw->prm.cell );
+			int iy = ( int )floorf( ( o[1] - pw->y0 ) / pw->prm.cell );
+			int col, k, fc = -1;
+			if ( ix >= 0 && iy >= 0 && ix < pw->nx && iy < pw->ny ) {
+				col = iy * pw->nx + ix;
+				for ( k = pw->colStart[col]; k < pw->colStart[col + 1]; k++ )
+					if ( pw->cells[k].z > t->boxMaxs[0][2]
+						&& ( fc < 0 || pw->cells[k].z < pw->cells[fc].z ) )
+						fc = k;
+			}
+			tc = fc;
+		}
+		VectorCopy( t->dest, d );
+		dc = platCellBelow( pw, d );
+		if ( tc < 0 || dc < 0 ) continue;
+		from = pw->cells[tc].plat;
+		to = pw->cells[dc].plat;
+		ed = &pw->edges[pw->nEdges++];
+		memset( ed, 0, sizeof( *ed ) );
+		ed->from = from;
+		ed->to = to;
+		ed->flights = 1;
+		ed->minSpeed = 0.0f;
+		ed->minTicks = 0.0f;
+		ed->bestArrive = 400.0f;
+		ed->gapMin = ed->gapMax = hypotf( d[0] - o[0], d[1] - o[1] );
+		ed->drop = o[2] - d[2];
+		VectorCopy( o, ed->launch );
+		VectorCopy( d, ed->land );
+		ed->headingMin = ed->headingMax = t->angles[1];
+		ed->lmins[0] = ed->lmaxs[0] = o[0];
+		ed->lmins[1] = ed->lmaxs[1] = o[1];
+		if ( getenv( "PUFFLING_VERBOSE" ) )
+			printf( "teleport edge %d: from %d to %d cells %d %d\n", ti, from, to, tc, dc );
 	}
 	qsort( pw->edges, pw->nEdges, sizeof( platEdge ), cmpEdge );
 	printf( "platforms: swept %d flights from %d launch sites, %d platform pairs connected\n",
@@ -750,6 +813,11 @@ static float brakeTime( float v, float target ) {
 static int relax( search *s, int site, float v, float hd, float g, int parent, int how, int data ) {
 	int key, idx;
 	rState *r;
+	/* the next site and its cell are a random 500 MB walk */
+	if ( site >= 0 && site < s->pw->nSites ) {
+		__builtin_prefetch( &s->pw->sites[site], 0, 1 );
+		__builtin_prefetch( &s->pw->cells[s->pw->sites[site].cell], 0, 1 );
+	}
 	if ( how == 3 ) {
 		if ( g < s->goalG ) {
 			if ( s->nSt == s->capSt ) {
@@ -1088,6 +1156,7 @@ int platRoute( platWorld *pw, const char *rulerOut, const char *landingsOut ) {
 		fprintf( stderr, "platforms: the map has no start or finish trigger\n" );
 		return -1;
 	}
+	platCacheAdvise( pw, 1 );
 	memset( &s, 0, sizeof( s ) );
 	s.pw = pw;
 	s.capSt = 1 << 16;
@@ -1105,7 +1174,7 @@ int platRoute( platWorld *pw, const char *rulerOut, const char *landingsOut ) {
 		navParams np;
 		navDefaults( &np );
 		np.threads = pw->prm.threads;
-		pw->nav = navBuild( w, w->name, &np );
+		pw->nav = navOpen( w, w->name, &np );
 		if ( pw->nav && navSolve( pw->nav, w ) < 2 ) {
 			navFree( pw->nav );
 			pw->nav = NULL;
@@ -1120,18 +1189,63 @@ int platRoute( platWorld *pw, const char *rulerOut, const char *landingsOut ) {
 		s.h[i] = d / pw->prm.hSpeed * pw->prm.epsilon;
 	}
 
-	/* the free windup crosses the start line at startSpeed, any way */
-	for ( i = 0; i < pw->nSites; i++ ) {
-		const platCell *c = &pw->cells[pw->sites[i].cell];
-		int hb;
-		if ( c->x + 15 < w->startMins[0] - pw->prm.startMargin ) continue;
-		if ( c->x - 15 > w->startMaxs[0] + pw->prm.startMargin ) continue;
-		if ( c->y + 15 < w->startMins[1] - pw->prm.startMargin ) continue;
-		if ( c->y - 15 > w->startMaxs[1] + pw->prm.startMargin ) continue;
-		if ( c->z + 32 < w->startMins[2] || c->z - 24 > w->startMaxs[2] ) continue;
-		for ( hb = 0; hb < STATE_HEADINGS; hb++ )
-			relax( &s, i, pw->prm.startSpeed, hb * 360.0f / STATE_HEADINGS, 0.0f, -1, 0, pw->sites[i].cell );
-		starts++;
+	/* a route given a point (the chain's seed) starts at the nearest site;
+	 * otherwise the free windup crosses the start line at startSpeed */
+	if ( pw->hasRouteFrom ) {
+		int best = -1, hb, seedPlat = -1;
+		float bestD = 1e30f;
+		if ( pw->hasRouteFromZ ) {
+			/* the cell under the seed, so the route starts on its own
+			 * platform: the nearest site may be a 16-unit catwalk next
+			 * door with no run-off for the seed's speed */
+			int ix = ( int )floorf( ( pw->routeFrom[0] - pw->x0 ) / pw->prm.cell );
+			int iy = ( int )floorf( ( pw->routeFrom[1] - pw->y0 ) / pw->prm.cell );
+			if ( ix >= 0 && iy >= 0 && ix < pw->nx && iy < pw->ny ) {
+				int col = iy * pw->nx + ix, k, seedCell = -1;
+				float bd = 32.0f;
+				for ( k = pw->colStart[col]; k < pw->colStart[col + 1]; k++ ) {
+					float d = fabsf( pw->cells[k].z - pw->routeFromZ );
+					if ( d <= bd ) { bd = d; seedCell = k; }
+				}
+				if ( seedCell >= 0 ) seedPlat = pw->cells[seedCell].plat;
+			}
+		}
+		for ( i = 0; i < pw->nSites; i++ ) {
+			const platCell *c = &pw->cells[pw->sites[i].cell];
+			float d;
+			if ( seedPlat >= 0 && c->plat != seedPlat ) continue;
+			d = hypotf( c->x - pw->routeFrom[0], c->y - pw->routeFrom[1] );
+			if ( d < bestD ) { bestD = d; best = i; }
+		}
+		if ( best < 0 ) {
+			/* no site on the platform (a sliver): fall back to nearest */
+			for ( i = 0; i < pw->nSites; i++ ) {
+				const platCell *c = &pw->cells[pw->sites[i].cell];
+				float d = hypotf( c->x - pw->routeFrom[0], c->y - pw->routeFrom[1] );
+				if ( d < bestD ) { bestD = d; best = i; }
+			}
+		}
+		if ( best >= 0 ) {
+			float rsp = pw->routeFromSpeed > 0.0f ? pw->routeFromSpeed : pw->prm.startSpeed;
+			if ( pw->hasRouteFromHeading )
+				relax( &s, best, rsp, pw->routeFromHeading, 0.0f, -1, 0, pw->sites[best].cell );
+			else
+				for ( hb = 0; hb < STATE_HEADINGS; hb++ )
+					relax( &s, best, rsp, hb * 360.0f / STATE_HEADINGS, 0.0f, -1, 0, pw->sites[best].cell );
+			starts++;
+		}
+	}
+	if ( !starts ) {
+		for ( i = 0; i < pw->nSites; i++ ) {
+			const platCell *c = &pw->cells[pw->sites[i].cell];
+			int hb;
+			if ( c->x + 15 < w->startMins[0] || c->x - 15 > w->startMaxs[0] ) continue;
+			if ( c->y + 15 < w->startMins[1] - 16 || c->y - 15 > w->startMaxs[1] + 16 ) continue;
+			if ( c->z + 32 < w->startMins[2] || c->z - 24 > w->startMaxs[2] ) continue;
+			for ( hb = 0; hb < STATE_HEADINGS; hb++ )
+				relax( &s, i, pw->prm.startSpeed, hb * 360.0f / STATE_HEADINGS, 0.0f, -1, 0, pw->sites[i].cell );
+			starts++;
+		}
 	}
 	if ( !starts ) {
 		fprintf( stderr, "platforms: no site at the start trigger\n" );

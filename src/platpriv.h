@@ -4,6 +4,7 @@
 #define PUFFLING_PLATPRIV_H
 
 #include "platforms.h"
+#include <stddef.h>
 
 #define PLAT_MAX_LEVELS 12
 #define PLAT_BOX_HALF 15.0f
@@ -85,6 +86,16 @@ struct platWorld {
 	int routeExpanded;
 	int routeWallTurns;
 	void *nav;
+	/* a route may start at a point instead of the start trigger */
+	int hasRouteFrom;
+	float routeFrom[2];
+	float routeFromSpeed, routeFromHeading, routeFromZ;
+	int hasRouteFromHeading, hasRouteFromZ;
+	/* the build and sweep cache is mmapped read-only; the flights are
+	 * copied so a later lookup can still append one */
+	void *cacheMap;
+	size_t cacheSize;
+	int cached;
 };
 
 int platLookupFlight( platWorld *pw, int site, int heading, int speedIdx, int mode );

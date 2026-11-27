@@ -25,8 +25,6 @@
 #include <string.h>
 #include <math.h>
 #include <pthread.h>
-#include <sys/stat.h>
-#include <unistd.h>
 
 extern _Thread_local int cmStamp;
 
@@ -45,9 +43,7 @@ void platDefaults( platParams *p ) {
 	p->hSpeed = 1800.0f;
 	p->maxExpand = 4000000;
 	p->startSpeed = 480.0f;
-	p->startMargin = 128.0f;
 	p->useNav = 1;
-	p->useCache = 1;
 	p->wallTurns = 0;
 	p->wallRange = 2200.0f;
 	p->wallAims = 5;
@@ -263,190 +259,6 @@ static long long siteKey( int plat, int ix, int iy ) {
 	return ( ( long long )plat << 40 ) | ( ( long long )( ix >> 1 ) << 20 ) | ( long long )( iy >> 1 );
 }
 
-/* ---- the platform build cache ----
- *
- * The cell scan, the side traces, the region/facet union-find and the
- * site table are a pure function of the BSP and the cell size. They cost
- * about 40 s on kragle-funrun and every shortcut iteration paid it again.
- * This file is that result, mmap-able in principle and read here in one
- * pass. Flights, edges, the route and the nav graph are not in it: they
- * depend on the search's parameters and are built on demand.
- */
-#define PLAT_CACHE_VERSION 2
-
-typedef struct {
-	char magic[8];
-	int version;
-	int checksum;
-	int cellBits;
-	float cell;
-	int nx, ny, nCells, nPlats, nRegions, nSites, nFaces, nFaceSamples, nSiteFaces;
-	float x0, y0, zTop, zBottom;
-	int szCell, szPlat, szSite, szFace, szSample;
-} platCacheHeader;
-
-static void platCachePath( const simWorld *w, const platParams *p, char *out, size_t n ) {
-	const char *base = getenv( "PUFFLING_PLATFORM_CACHE" );
-	int bits;
-	float c = p->cell;
-	if ( !base || !base[0] ) base = ".cache/platforms";
-	memcpy( &bits, &c, sizeof( bits ) );
-	snprintf( out, n, "%s/%d-%08x.bin", base, w->checksum, ( unsigned )bits );
-}
-
-static void platCacheMakeDir( const char *path ) {
-	char dir[512];
-	char *slash;
-	snprintf( dir, sizeof( dir ), "%s", path );
-	slash = strrchr( dir, '/' );
-	if ( !slash || slash == dir ) return;
-	*slash = 0;
-	mkdir( dir, 0777 );
-}
-
-static void platCacheClear( platWorld *pw ) {
-	free( pw->colStart ); pw->colStart = NULL;
-	free( pw->cells ); pw->cells = NULL;
-	free( pw->nb ); pw->nb = NULL;
-	free( pw->plats ); pw->plats = NULL;
-	free( pw->sites ); pw->sites = NULL;
-	free( pw->hazardZ ); pw->hazardZ = NULL;
-	free( pw->faces ); pw->faces = NULL;
-	free( pw->faceSamples ); pw->faceSamples = NULL;
-	free( pw->siteFaceStart ); pw->siteFaceStart = NULL;
-	free( pw->siteFaces ); pw->siteFaces = NULL;
-}
-
-static int platCacheRead( platWorld *pw, const simWorld *w, const platParams *p ) {
-	platCacheHeader h;
-	char path[640];
-	FILE *f;
-	int ncol;
-	snprintf( path, sizeof( path ), "%s", "" );
-	platCachePath( w, p, path, sizeof( path ) );
-	f = fopen( path, "rb" );
-	if ( !f ) return 0;
-	if ( fread( &h, sizeof( h ), 1, f ) != 1 || memcmp( h.magic, "PLATBIN", 7 ) != 0
-		|| h.version != PLAT_CACHE_VERSION || h.checksum != w->checksum
-		|| h.szCell != ( int )sizeof( platCell ) || h.szPlat != ( int )sizeof( platform )
-		|| h.szSite != ( int )sizeof( platSite ) || h.szFace != ( int )sizeof( platFace )
-		|| h.szSample != ( int )sizeof( platFaceSample ) ) {
-		fclose( f );
-		return 0;
-	}
-	ncol = h.nx * h.ny;
-	pw->w = w;
-	pw->x0 = h.x0;
-	pw->y0 = h.y0;
-	pw->zTop = h.zTop;
-	pw->zBottom = h.zBottom;
-	pw->nx = h.nx;
-	pw->ny = h.ny;
-	pw->nCells = h.nCells;
-	pw->nPlats = h.nPlats;
-	pw->nRegions = h.nRegions;
-	pw->nSites = h.nSites;
-	pw->nFaces = h.nFaces;
-	pw->nFaceSamples = h.nFaceSamples;
-	pw->colStart = malloc( ( ( size_t )ncol + 1 ) * sizeof( int ) );
-	pw->cells = malloc( ( ( size_t )h.nCells + 1 ) * sizeof( platCell ) );
-	pw->nb = malloc( ( ( size_t )h.nCells + 1 ) * sizeof( *pw->nb ) );
-	pw->plats = malloc( ( ( size_t )h.nPlats + 1 ) * sizeof( platform ) );
-	pw->sites = malloc( ( ( size_t )h.nSites + 1 ) * sizeof( platSite ) );
-	pw->hazardZ = malloc( ( ( size_t )ncol + 1 ) * sizeof( float ) );
-	pw->faces = malloc( ( ( size_t )h.nFaces + 1 ) * sizeof( platFace ) );
-	pw->faceSamples = malloc( ( ( size_t )h.nFaceSamples + 1 ) * sizeof( platFaceSample ) );
-	pw->siteFaceStart = malloc( ( ( size_t )h.nSites + 1 ) * sizeof( int ) );
-	pw->siteFaces = malloc( ( ( size_t )h.nSiteFaces + 1 ) * sizeof( int ) );
-	if ( !pw->colStart || !pw->cells || !pw->nb || !pw->plats || !pw->sites
-		|| !pw->hazardZ || !pw->faces || !pw->faceSamples || !pw->siteFaceStart || !pw->siteFaces ) {
-		fclose( f );
-		platCacheClear( pw );
-		return 0;
-	}
-	#define PLAT_CACHE_READ( ptr, count ) \
-		( fread( ( ptr ), sizeof( *( ptr ) ), ( size_t )( count ), f ) == ( size_t )( count ) )
-	if ( !PLAT_CACHE_READ( pw->colStart, ncol + 1 )
-		|| !PLAT_CACHE_READ( pw->cells, h.nCells )
-		|| fread( pw->nb, sizeof( int ), ( size_t )h.nCells * PLAT_DIRS, f ) != ( size_t )h.nCells * PLAT_DIRS
-		|| !PLAT_CACHE_READ( pw->plats, h.nPlats )
-		|| !PLAT_CACHE_READ( pw->sites, h.nSites )
-		|| !PLAT_CACHE_READ( pw->hazardZ, ncol )
-		|| !PLAT_CACHE_READ( pw->faces, h.nFaces )
-		|| !PLAT_CACHE_READ( pw->faceSamples, h.nFaceSamples )
-		|| !PLAT_CACHE_READ( pw->siteFaceStart, h.nSites + 1 )
-		|| !PLAT_CACHE_READ( pw->siteFaces, h.nSiteFaces ) ) {
-		#undef PLAT_CACHE_READ
-		fclose( f );
-		platCacheClear( pw );
-		return 0;
-	}
-	#undef PLAT_CACHE_READ
-	fclose( f );
-	if ( p->verbose )
-		printf( "platforms: cache %s, %d cells, %d platforms, %d sites\n", path, h.nCells, h.nPlats, h.nSites );
-	return 1;
-}
-
-static void platCacheWrite( const platWorld *pw ) {
-	platCacheHeader h;
-	char path[640], tmp[700];
-	FILE *f;
-	int ncol = pw->nx * pw->ny;
-	platCachePath( pw->w, &pw->prm, path, sizeof( path ) );
-	platCacheMakeDir( path );
-	snprintf( tmp, sizeof( tmp ), "%s.tmp.%d", path, ( int )getpid() );
-	f = fopen( tmp, "wb" );
-	if ( !f ) return;
-	memset( &h, 0, sizeof( h ) );
-	memcpy( h.magic, "PLATBIN", 7 );
-	h.version = PLAT_CACHE_VERSION;
-	h.checksum = pw->w->checksum;
-	memcpy( &h.cellBits, &pw->prm.cell, sizeof( h.cellBits ) );
-	h.cell = pw->prm.cell;
-	h.nx = pw->nx;
-	h.ny = pw->ny;
-	h.nCells = pw->nCells;
-	h.nPlats = pw->nPlats;
-	h.nRegions = pw->nRegions;
-	h.nSites = pw->nSites;
-	h.nFaces = pw->nFaces;
-	h.nFaceSamples = pw->nFaceSamples;
-	h.nSiteFaces = pw->siteFaceStart ? pw->siteFaceStart[pw->nSites] : 0;
-	h.x0 = pw->x0;
-	h.y0 = pw->y0;
-	h.zTop = pw->zTop;
-	h.zBottom = pw->zBottom;
-	h.szCell = ( int )sizeof( platCell );
-	h.szPlat = ( int )sizeof( platform );
-	h.szSite = ( int )sizeof( platSite );
-	h.szFace = ( int )sizeof( platFace );
-	h.szSample = ( int )sizeof( platFaceSample );
-	if ( fwrite( &h, sizeof( h ), 1, f ) != 1 ) goto fail;
-	#define PLAT_CACHE_WRITE( ptr, count ) \
-		( fwrite( ( ptr ), sizeof( *( ptr ) ), ( size_t )( count ), f ) == ( size_t )( count ) )
-	if ( !PLAT_CACHE_WRITE( pw->colStart, ncol + 1 )
-		|| !PLAT_CACHE_WRITE( pw->cells, pw->nCells )
-		|| fwrite( pw->nb, sizeof( int ), ( size_t )pw->nCells * PLAT_DIRS, f ) != ( size_t )pw->nCells * PLAT_DIRS
-		|| !PLAT_CACHE_WRITE( pw->plats, pw->nPlats )
-		|| !PLAT_CACHE_WRITE( pw->sites, pw->nSites )
-		|| !PLAT_CACHE_WRITE( pw->hazardZ, ncol )
-		|| !PLAT_CACHE_WRITE( pw->faces, pw->nFaces )
-		|| !PLAT_CACHE_WRITE( pw->faceSamples, pw->nFaceSamples )
-		|| !PLAT_CACHE_WRITE( pw->siteFaceStart, pw->nSites + 1 )
-		|| !PLAT_CACHE_WRITE( pw->siteFaces, h.nSiteFaces ) ) {
-		#undef PLAT_CACHE_WRITE
-		goto fail;
-	}
-	#undef PLAT_CACHE_WRITE
-	if ( fclose( f ) != 0 ) { unlink( tmp ); return; }
-	if ( rename( tmp, path ) != 0 ) unlink( tmp );
-	return;
-fail:
-	fclose( f );
-	unlink( tmp );
-}
-
 platWorld *platBuild( const simWorld *w, const platParams *prm ) {
 	platWorld *pw = calloc( 1, sizeof( *pw ) );
 	vec3_t mins, maxs;
@@ -459,7 +271,6 @@ platWorld *platBuild( const simWorld *w, const platParams *prm ) {
 
 	pw->w = w;
 	pw->prm = *prm;
-	if ( prm->useCache && platCacheRead( pw, w, prm ) ) return pw;
 	CM_ModelBounds( CM_InlineModel( 0 ), mins, maxs );
 	pw->x0 = floorf( mins[0] / C ) * C;
 	pw->y0 = floorf( mins[1] / C ) * C;
@@ -692,12 +503,15 @@ platWorld *platBuild( const simWorld *w, const platParams *prm ) {
 	platExtractFaces( pw );
 	if ( prm->verbose && prm->wallTurns )
 		printf( "platforms: %d wall faces from %d wall probes\n", pw->nFaces, pw->nFaceSamples );
-	if ( prm->useCache ) platCacheWrite( pw );
 	return pw;
 }
 
 void platFree( platWorld *pw ) {
 	if ( !pw ) return;
+	if ( pw->cached ) {
+		platCacheFree( pw );
+		return;
+	}
 	free( pw->colStart );
 	free( pw->cells );
 	free( pw->nb );
@@ -1464,6 +1278,8 @@ int platformsMain( const simWorld *w, int argc, char **argv ) {
 	float wpX = 0, wpY = 0, wpR = 0, wpStep = 1.0f;
 	float cellBox[4] = { 0, 0, 0, 0 };
 	int hasCells = 0, hasFaces = 0, hasWf = 0, wfSpeed = 8, hasWp = 0;
+	float routeFromX = 0, routeFromY = 0, routeFromSpeed = 0, routeFromHeading = 0, routeFromZ = 0;
+	int hasRouteFrom = 0, hasRouteFromHeading = 0, hasRouteFromZ = 0;
 	const char *wpPlan = NULL;
 	int i, doRoute = 0, sweep = 0, hasNear = 0, hasFl = 0, flSpeed = 4, verify = 0, rc = 0;
 	const char *chainOut = NULL, *chainReport = NULL;
@@ -1482,12 +1298,28 @@ int platformsMain( const simWorld *w, int argc, char **argv ) {
 		else if ( !strcmp( argv[i], "--ruler-out" ) && i + 1 < argc ) { rulerOut = argv[++i]; doRoute = 1; }
 		else if ( !strcmp( argv[i], "--landings" ) && i + 1 < argc ) { landings = argv[++i]; doRoute = 1; }
 		else if ( !strcmp( argv[i], "--sweep" ) ) sweep = 1;
-		else if ( !strcmp( argv[i], "--sweep-quick" ) ) { sweep = 1; prm.sweepQuick = 1; }
+		else if ( !strcmp( argv[i], "--route-from" ) && i + 2 < argc ) {
+			routeFromX = (float)(atof( argv[++i] )); routeFromY = (float)(atof( argv[++i] )); hasRouteFrom = 1;
+		}
+		else if ( !strcmp( argv[i], "--route-speed" ) && i + 1 < argc ) routeFromSpeed = (float)(atof( argv[++i] ));
+		else if ( !strcmp( argv[i], "--route-z" ) && i + 1 < argc ) { routeFromZ = (float)(atof( argv[++i] )); hasRouteFromZ = 1; }
+		else if ( !strcmp( argv[i], "--route-heading" ) && i + 1 < argc ) { routeFromHeading = (float)(atof( argv[++i] )); hasRouteFromHeading = 1; }
 		else if ( !strcmp( argv[i], "--verify" ) ) verify = 1;
-		else if ( !strcmp( argv[i], "--chain" ) && i + 1 < argc ) { chainOut = argv[++i]; doRoute = 1; }
+		else if ( !strcmp( argv[i], "--chain" ) && i + 1 < argc ) chainOut = argv[++i];
+		else if ( !strcmp( argv[i], "--chain-ruler" ) && i + 1 < argc ) chainCfg.ruler = argv[++i];
+		else if ( !strcmp( argv[i], "--chain-sweep" ) ) { chainCfg.sweep = 1; sweep = 1; }
+		else if ( !strcmp( argv[i], "--chain-goal" ) && i + 1 < argc ) chainCfg.goalPlat = atoi( argv[++i] );
+		else if ( !strcmp( argv[i], "--chain-goal-point" ) && i + 3 < argc ) {
+			chainCfg.goalPoint[0] = (float)(atof( argv[++i] ));
+			chainCfg.goalPoint[1] = (float)(atof( argv[++i] ));
+			chainCfg.goalPoint[2] = (float)(atof( argv[++i] ));
+			chainCfg.hasGoalPoint = 1;
+		}
+		else if ( !strcmp( argv[i], "--chain-max-speed" ) && i + 1 < argc ) chainCfg.maxSpeed = (float)(atof( argv[++i] ));
 		else if ( !strcmp( argv[i], "--chain-report" ) && i + 1 < argc ) chainReport = argv[++i];
 		else if ( !strcmp( argv[i], "--chain-width" ) && i + 1 < argc ) chainCfg.width = atoi( argv[++i] );
 		else if ( !strcmp( argv[i], "--chain-edges" ) && i + 1 < argc ) chainCfg.maxEdges = atoi( argv[++i] );
+		else if ( !strcmp( argv[i], "--chain-ticks" ) && i + 1 < argc ) chainCfg.maxTicks = atoi( argv[++i] );
 		else if ( !strcmp( argv[i], "--chain-windup" ) && i + 1 < argc ) chainCfg.windupTicks = atoi( argv[++i] );
 		else if ( !strcmp( argv[i], "--chain-partial" ) && i + 1 < argc ) chainCfg.partialEdges = atoi( argv[++i] );
 		else if ( !strcmp( argv[i], "--chain-seed" ) && i + 1 < argc ) chainCfg.seed = argv[++i];
@@ -1498,9 +1330,7 @@ int platformsMain( const simWorld *w, int argc, char **argv ) {
 		else if ( !strcmp( argv[i], "--h-speed" ) && i + 1 < argc ) prm.hSpeed = atof( argv[++i] );
 		else if ( !strcmp( argv[i], "--max-expand" ) && i + 1 < argc ) prm.maxExpand = atoi( argv[++i] );
 		else if ( !strcmp( argv[i], "--start-speed" ) && i + 1 < argc ) prm.startSpeed = atof( argv[++i] );
-		else if ( !strcmp( argv[i], "--start-margin" ) && i + 1 < argc ) prm.startMargin = atof( argv[++i] );
 		else if ( !strcmp( argv[i], "--no-nav" ) ) prm.useNav = 0;
-		else if ( !strcmp( argv[i], "--no-cache" ) ) prm.useCache = 0;
 		else if ( !strcmp( argv[i], "--wall-turns" ) ) prm.wallTurns = 1;
 		else if ( !strcmp( argv[i], "--wall-range" ) && i + 1 < argc ) prm.wallRange = atof( argv[++i] );
 		else if ( !strcmp( argv[i], "--wall-aims" ) && i + 1 < argc ) prm.wallAims = atoi( argv[++i] );
@@ -1539,14 +1369,34 @@ int platformsMain( const simWorld *w, int argc, char **argv ) {
 		}
 	}
 	prm.verbose = 1;
-	pw = platBuild( w, &prm );
+	pw = platCacheLoad( w, &prm, sweep );
+	if ( !pw ) {
+		pw = platBuild( w, &prm );
+		if ( sweep ) {
+			platSweep( pw );
+			if ( !getenv( "PUFFLING_NO_PLAT_CACHE" ) ) platCacheWrite( pw, 1 );
+			sweep = 0;   /* already swept and cached */
+		} else if ( !getenv( "PUFFLING_NO_PLAT_CACHE" ) ) {
+			platCacheWrite( pw, 0 );
+		}
+	}
+	if ( hasRouteFrom ) {
+		pw->hasRouteFrom = 1;
+		pw->routeFrom[0] = routeFromX;
+		pw->routeFrom[1] = routeFromY;
+		pw->routeFromSpeed = routeFromSpeed;
+		pw->hasRouteFromHeading = hasRouteFromHeading;
+		pw->routeFromHeading = routeFromHeading;
+		pw->hasRouteFromZ = hasRouteFromZ;
+		pw->routeFromZ = routeFromZ;
+	}
 	if ( hasNear ) printNear( pw, nearX, nearY, nearR );
 	if ( hasCells ) printCells( pw, cellBox[0], cellBox[1], cellBox[2], cellBox[3] );
 	if ( hasFaces ) printFaces( pw, faceX, faceY, faceR );
 	if ( hasWf ) printWallFlights( pw, wfX, wfY, wfR, wfSpeed, wfHeading );
 	if ( hasWp ) printWallFromPlan( pw, w, wpPlan, wpX, wpY, wpR, wpStep );
 	if ( hasFl ) printFlights( pw, flX, flY, flR, flSpeed );
-	if ( sweep ) platSweep( pw );
+	if ( sweep && !pw->swept ) platSweep( pw );
 	if ( doRoute && platRoute( pw, rulerOut, landings ) < 0 ) rc = 1;
 	if ( chainOut && platChain( pw, &chainCfg, chainOut, chainReport ) < 0 ) rc = 1;
 	if ( verify && verifyFlights( pw ) ) rc = 1;

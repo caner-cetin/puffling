@@ -40,3 +40,6 @@ data/segments/
 *.cem
 *.cmaes
 *.nlopt
+
+# External game data (or the symlink to it).
+gamedata

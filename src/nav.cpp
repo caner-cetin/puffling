@@ -157,6 +157,9 @@ struct navGraph {
 	std::vector<float> launchYaw;            // approach heading of the launch at a node, -999 none
 	std::vector<float> flightYaw;            // the heading each flight in `flights` was flown at
 	std::vector<float> flightSpeed;          // launch speed of each flight, 0 for a pad
+	std::vector<int> flightSteer;            // nav's air-control policy: 0 none, 1 back,
+	                                         // 2 view +90, 3 view -90, 4 forward; -1 a pad
+	std::vector<int> flightPre;              // 1: one ground tick before the jump press
 	float maxGapSpeed, maxLaunchSpeed;
 	qboolean pads;
 	qboolean nohurt;
@@ -191,13 +194,13 @@ EdgeSpan outEdges( const navGraph *g, int a ) {
  *   [hasteDist[n] hasteNext[n]]
  *   for each leg: chosenKind[n] chosenPath[n]
  *   [hasteKind[n] hastePath[n]]
- *   flights: yaw speed pointCount points[count][3]
+ *   flights: yaw speed steer pre pointCount points[count][3]
  * The chosen kind/path is the edge the leg's next pointer uses. It is
  * all navWriteRuler needs to print a launch or teleport annotation
  * without rebuilding the whole edge store.
  */
-const uint32_t kNavCacheFormat = 2;
-const uint32_t kNavAlgorithm = 1;
+const uint32_t kNavCacheFormat = 4;
+const uint32_t kNavAlgorithm = 2;   /* 2: ramp sites fly both jump ticks */
 const char kNavMagic[8] = { 'T', 'A', 'S', 'N', 'A', 'V', '0', '1' };
 
 struct NavCacheHeader {
@@ -603,6 +606,8 @@ void buildPadEdges( navGraph *g, const simWorld *w, const int *dest,
 			g->flights.push_back( std::move( f.flight ) );
 			g->flightYaw.push_back( sites[i].yaw );
 			g->flightSpeed.push_back( 0.0f );
+			g->flightSteer.push_back( -1 );
+			g->flightPre.push_back( -1 );
 			stage.edges.push_back( { dest[f.tp], f.travel, 0, EK_TELEPORT,
 				( int )g->flights.size() - 1 } );
 			edges++;
@@ -762,7 +767,15 @@ void buildLaunches( navGraph *g, const simWorld *w, const std::vector<int> &walk
 		int walks = walkNear[(unsigned long)(a)];
 		/* the top edge of a ramp: launch uphill off it */
 		if ( walks < 8 && g->nz[(unsigned long)(a)] < 0.99f && g->nz[(unsigned long)(a)] >= 0.7f ) {
-			sites.push_back( { a, atan2f( -g->ny[(unsigned long)(a)], -g->nx[(unsigned long)(a)] ) * 180.0f / ( float )M_PI, 0 } );
+			float yaw = atan2f( -g->ny[(unsigned long)(a)], -g->nx[(unsigned long)(a)] ) * 180.0f / ( float )M_PI;
+			/* A ramp's top edge is a launch site twice. Jumping on the
+			 * first tick leaves before PM_WalkMove has ridden the slope,
+			 * so the jump gets 270 ups and no redirect. One ground tick
+			 * first converts the horizontal speed through the slope and
+			 * can be a third shorter in the speed it needs. kragle's lip
+			 * is 1470 on the first tick and 1100 on the second. */
+			sites.push_back( { a, yaw, 0 } );
+			sites.push_back( { a, yaw, 1 } );
 			continue;
 		}
 		/* facing a sloped face: jump at it. Recast climbs even faces too
@@ -783,7 +796,7 @@ void buildLaunches( navGraph *g, const simWorld *w, const std::vector<int> &walk
 				sites.push_back( { a, ang, 0 } );
 		}
 	}
-	struct Found { int land; float speed, travel; Flight flight; };
+	struct Found { int land; float speed, travel; Flight flight; int steer, pre; };
 	std::vector<std::vector<Found>> found( sites.size() );
 	std::atomic<size_t> next( 0 );
 	int threads = std::max( 1, g->threads );
@@ -809,7 +822,7 @@ void buildLaunches( navGraph *g, const simWorld *w, const std::vector<int> &walk
 						for ( const Found &f : found[i] )
 							if ( hypotf( g->x[(unsigned long)(f.land)] - g->x[(unsigned long)(land)], g->y[(unsigned long)(f.land)] - g->y[(unsigned long)(land)] ) < 64.0f
 								&& fabsf( g->z[(unsigned long)(f.land)] - g->z[(unsigned long)(land)] ) < 32.0f ) { dup = true; break; }
-						if ( !dup ) found[i].push_back( { land, sp, travel, std::move( flight ) } );
+						if ( !dup ) found[i].push_back( { land, sp, travel, std::move( flight ), steer, st.pre } );
 					}
 				}
 			}
@@ -831,6 +844,8 @@ void buildLaunches( navGraph *g, const simWorld *w, const std::vector<int> &walk
 			g->flights.push_back( std::move( f.flight ) );
 			g->flightYaw.push_back( sites[i].yaw );
 			g->flightSpeed.push_back( f.speed );
+			g->flightSteer.push_back( f.steer );
+			g->flightPre.push_back( f.pre );
 			/* speed is the scarce thing: every ups above a routine 1200
 			 * costs a unit, so the route takes the slowest launch that
 			 * lands anywhere useful */
@@ -1517,13 +1532,16 @@ navGraph *navCacheLoad( const simWorld *w, const char *bspPath, const navParams 
 		hastePath.assign( pa, pa + n );
 	}
 	for ( uint32_t i = 0; i < h.flightCount; i++ ) {
-		const unsigned char *rec = take( 12 );
+		const unsigned char *rec = take( 20 );
 		if ( !rec ) return bad();
 		float yaw, speed;
 		uint32_t count;
+		int32_t steer, pre;
 		memcpy( &yaw, rec, 4 );
 		memcpy( &speed, rec + 4, 4 );
 		memcpy( &count, rec + 8, 4 );
+		memcpy( &steer, rec + 12, 4 );
+		memcpy( &pre, rec + 16, 4 );
 		if ( count > 100000 ) return bad();
 		const unsigned char *pts = take( ( size_t )count * 12 );
 		if ( !pts ) return bad();
@@ -1537,6 +1555,8 @@ navGraph *navCacheLoad( const simWorld *w, const char *bspPath, const navParams 
 		g->flights.push_back( std::move( f ) );
 		g->flightYaw.push_back( yaw );
 		g->flightSpeed.push_back( speed );
+		g->flightSteer.push_back( steer );
+		g->flightPre.push_back( pre );
 	}
 	munmap( map, size );
 
@@ -1657,10 +1677,14 @@ int navCacheWrite( const navGraph *g, const simWorld *w, const char *bspPath, co
 	for ( size_t i = 0; i < g->flights.size(); i++ ) {
 		float yaw = g->flightYaw[i];
 		float speed = i < g->flightSpeed.size() ? g->flightSpeed[i] : 0.0f;
+		int32_t steer = i < g->flightSteer.size() ? g->flightSteer[i] : -1;
+		int32_t pre = i < g->flightPre.size() ? g->flightPre[i] : -1;
 		uint32_t count = ( uint32_t )g->flights[i].size();
 		put( &yaw, 4 );
 		put( &speed, 4 );
 		put( &count, 4 );
+		put( &steer, 4 );
+		put( &pre, 4 );
 		put( g->flights[i].data(), ( size_t )count * 12 );
 	}
 	if ( ok ) {
@@ -2046,7 +2070,9 @@ extern "C" int navWriteRuler( const navGraph *g, const simWorld *w, const char *
 				if ( e.kind == EK_LAUNCH && e.path >= 0 ) {
 					/* the flight's own heading: a node can be several sites,
 					 * and launchYaw keeps only the first one's */
-					fprintf( f, "# launch at %.0f ups yaw %.0f\n", (double)(e.minSpeed), (double)(g->flightYaw[(unsigned long)(e.path)]) );
+					int steer = e.path < ( int )g->flightSteer.size() ? g->flightSteer[(unsigned long)(e.path)] : -1;
+					int pre = e.path < ( int )g->flightPre.size() ? g->flightPre[(unsigned long)(e.path)] : -1;
+					fprintf( f, "# launch at %.0f ups yaw %.0f steer %d pre %d\n", (double)(e.minSpeed), (double)(g->flightYaw[(unsigned long)(e.path)]), steer, pre );
 					for ( const auto &pt : g->flights[(unsigned long)(e.path)] )
 						fprintf( f, "%.1f %.1f %.1f %.1f 1\n", (double)(pt[0]), (double)(pt[1]), (double)(pt[2]), (double)(510.0f) );
 				}
