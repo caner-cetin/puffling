@@ -185,5 +185,67 @@ also differs. This is the exact blocker to the gate, not the chute.
 | east chute lip, fire 92 | floor 3865.2 | feet 3867.7 | clear |
 | east chute lip, fire 114 (apex) | floor 3865.2 | peak 3784.5 | 80.7 short |
 | chute to finish | 1400-ups launch at the lip | 750 | 650 short, dead end |
-| full plan, sim | finish | 80560 ms | finished 1, one 582-ups wall slam |
-| full plan, engine | 0 divergent at 0.02 | 6230 matched | rocket boost 2 moves late, 3957 divergent |
+| full plan, old sim | finish | 80560 ms | finished 1, one 582-ups wall slam; not valid under the corrected rocket |
+| full plan, engine | 0 divergent at 0.02 | 6230 matched | rocket boost 2 moves late, 3957 divergent (old harness) |
+
+## The engine-truth rocket and the measured floor
+
+The QVM's `fire_rocket` reads `df_promode` and under CPM uses **1000
+ups**, not 900. `CalcMuzzlePoint` starts the missile at the runner's
+origin plus viewheight 26 and 14 forward, snapped to integers; `trTime`
+is `level.time - 50`, and the missile's 3 unit box stops the trace with
+its bottom on the floor. The simulator now does all four (1000 ups, the
+muzzle offset, the prestep and the box) and traces with `MASK_SHOT`.
+
+The correction lands the boost on the same move as the engine. The
+remaining divergence is the horizontal push:
+
+| | sim | engine |
+|---|---|---|
+| fire move | 6229 | 6229 |
+| post-boost velocity | 7.05 -777.26 763.80 | 8.54 -791.07 763.90 |
+| push | 10.05 +9.74 499.8 | 11.54 -4.07 499.9 |
+| inferred explosion | 7150.0 -3384.26 3651.12 | 7149.8 -3382.93 3651.12 |
+
+The vertical push now matches. The horizontal y differs by 13.8 ups:
+the engine's explosion is 1.3 units north of the simulator's and 1.3
+units north of the runner's own post-move origin. The simulator takes
+the muzzle from `ps.origin` after Pmove. The engine's blast origin is
+not the post-move eye plus 14 forward, and it is not the pre-move origin
+either. The QVM's `G_Damage` call has no client-visible trace, so the
+exact origin needs a QVM-side log. Until then the boost is not
+engine-clean.
+
+Under this model the old 80,560 ms plan no longer finishes: it rolls
+83,096 ms and ends off the route. Its suffix was searched from the old
+sim's late boost, which landed 100 ups faster.
+
+The best corrected plan is
+`build/plans/kragle-after77-lattice-1000-oldruler.tas`: 10,433 rows,
+82,528 ms, 20 hops. It follows the old suffix line from the new
+landing. Its segments:
+
+| segment | rows | time | distance | avg speed |
+|---|---:|---:|---:|---:|
+| spawn to start line | 0..317 | 2,536 ms | 1,897 u | 748 ups |
+| start line to ledge lip | 317..6229 | 47,296 ms | 48,434 u | 1,024 ups |
+| lip to 77 landing | 6229..6485 | 2,048 ms | 1,818 u | 888 ups |
+| 77 landing to finish | 6485..10433 | 31,576 ms | 41,874 u | 1,326 ups |
+
+The prefix is 49.8 s. The suffix's nav line from the new landing is
+39,306 units, 4,379 shorter than the old line. At the old suffix's
+1,385 ups average that is 28.4 s, so the route floor is **80.3 s**; at
+the 1,600 ups launch cap it is **76.5 s**. The measured 82.5 s is
+2.0 s over the old 80,560 ms artifact.
+
+The biggest remaining loss is the 698 ups wall at plan row 9,384,
+`-15731 -14961 1479`, normal `(0 1 0)`, 1,402 to 1,217 ups. Before it
+the prefix has the 582 ups slam at plan row 6,164, `7154 -2963 3680`,
+normal `(-0.92 0 0.39)`, 978 to 825 ups. The slam is 64 moves before
+the lip and sets the rocket's 787 ups entry.
+
+The full gate cannot currently reach zero divergent rows. On this
+machine the TAS client repeats CSV rows around row 2,270, and every later
+row is one move out of step. The old 6,230-move prefix gate was made
+before that harness state changed. A per-command server-side trace is
+needed before the full gate can be trusted again.

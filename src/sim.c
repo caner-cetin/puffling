@@ -753,22 +753,34 @@ void simStep( const simWorld *w, simPlayer *p, const simCmd *cmd ) {
 
 	/* fire: PM_Weapon emits EV_FIRE_WEAPON on the tick the selected
 	 * weapon is ready, including the drop/raise delay of a weapon
-	 * change. The rocket leaves the eye in the view direction at 900
-	 * ups (fire_rocket), and its trajectory starts MISSILE_PRESTEP_TIME
-	 * (50 ms) along that path, so the first trace is from the eye to
-	 * 45 units ahead. Without the prestep the sim's rocket took eight
-	 * moves to reach a floor 52 units below, and the kragle 77 jump's
-	 * boost landed two moves later than the engine's per-command trace. */
+	 * change. fire_rocket starts the missile at CalcMuzzlePoint, not
+	 * the eye: currentOrigin + viewheight + 14 forward, snapped to
+	 * integer coordinates. Its velocity is 1000*forward under
+	 * df_promode, snapped the same way, and trTime is level.time -
+	 * MISSILE_PRESTEP_TIME (50 ms), so the first evaluated position is
+	 * 50 units along that velocity. The kragle 77 jump sits at a ledge lip: the 14-forward
+	 * muzzle and the integer snap decide which trace the floor stops
+	 * first, so both must match the engine. */
 	{
 		qboolean fired = qfalse;
 		for ( i = preEventSeq; i < p->ps.eventSequence; i++ )
 			if ( p->ps.events[i & ( MAX_PS_EVENTS - 1 )] == EV_FIRE_WEAPON ) fired = qtrue;
 	if ( fired && p->hasRL && p->ps.weapon == WP_ROCKET_LAUNCHER && !p->rocketInFlight ) {
-		vec3_t forward;
+		vec3_t forward, muzzle;
 		AngleVectors( p->ps.viewangles, forward, NULL, NULL );
-		VectorCopy( p->ps.origin, p->rocketPos );
-		p->rocketPos[2] += 26.0f;   /* eye height */
-		VectorScale( forward, 900.0f, p->rocketVel );   /* fire_rocket's 900 */
+		VectorCopy( p->ps.origin, muzzle );
+		muzzle[2] += ( float )p->ps.viewheight;
+		VectorMA( muzzle, 14.0f, forward, muzzle );   /* CalcMuzzlePoint */
+		muzzle[0] = ( float )( int )muzzle[0];          /* SnapVector */
+		muzzle[1] = ( float )( int )muzzle[1];
+		muzzle[2] = ( float )( int )muzzle[2];
+		VectorCopy( muzzle, p->rocketPos );
+		/* df_promode's fire_rocket uses 1000 ups (the QVM reads
+		 * df_promode at instruction 6919 and branches to 1000). */
+		VectorScale( forward, 1000.0f, p->rocketVel );
+		p->rocketVel[0] = ( float )( int )p->rocketVel[0];
+		p->rocketVel[1] = ( float )( int )p->rocketVel[1];
+		p->rocketVel[2] = ( float )( int )p->rocketVel[2];
 		p->rocketInFlight = qtrue;
 		p->rocketPrestep = qtrue;
 		if ( getenv( "PUFFLING_TRACE_ROCKET" ) )
@@ -792,14 +804,27 @@ void simStep( const simWorld *w, simPlayer *p, const simCmd *cmd ) {
 		VectorCopy( p->rocketPos, old );
 		if ( p->rocketPrestep ) {
 			/* fire_rocket sets trTime = level.time - 50 ms, so the
-			 * missile's first evaluated position is 45 units along
-			 * the path; the engine traces the eye to that point. */
+			 * missile's first evaluated position is 50 units along
+			 * the path; the engine traces the muzzle to that point. */
 			VectorMA( p->rocketPos, 0.05f, p->rocketVel, new );
 			p->rocketPrestep = qfalse;
 		} else {
 			VectorMA( p->rocketPos, 0.008f, p->rocketVel, new );
 		}
-		simTraceBox( &tr, old, new, vec3_origin, vec3_origin, MASK_PLAYERSOLID );
+		{
+			/* fire_rocket gives the missile a 3 unit box; the trace stops
+			 * with the box bottom on the floor, which makes the kragle
+			 * lip explosion point blank (the engine's 500 ups push). */
+			static vec3_t rocketMins = { -3, -3, -3 };
+			static vec3_t rocketMaxs = { 3, 3, 3 };
+			simTraceBox( &tr, old, new, rocketMins, rocketMaxs, MASK_SHOT );
+		}
+		if ( getenv( "PUFFLING_TRACE_ROCKET" ) )
+			printf( "rocket: trace %.2f %.2f %.2f -> %.2f %.2f %.2f frac %.4f startsolid %d end %.2f %.2f %.2f\n",
+				(double)old[0], (double)old[1], (double)old[2],
+				(double)new[0], (double)new[1], (double)new[2],
+				(double)tr.fraction, tr.startsolid,
+				(double)tr.endpos[0], (double)tr.endpos[1], (double)tr.endpos[2] );
 		if ( tr.fraction < 1.0f ) {
 			vec3_t dir, kvel, v;
 			float dist, points, knockback, preVz = 0.0f;
