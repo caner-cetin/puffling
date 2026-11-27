@@ -536,6 +536,11 @@ static int chainRollBeam( const chain *c, const chainNode *from, float aimX, flo
 	static int dbgRoll;
 	int dbg = getenv( "PUFFLING_CHAIN_DEBUG" ) != NULL && dbgRoll < 6;
 
+	if ( from->standPlat >= 0 && from->standPlat < c->pw->nPlats )
+		__builtin_prefetch( &c->pw->plats[from->standPlat], 0, 1 );
+	if ( from->wp >= 0 && from->wp < c->nWp )
+		__builtin_prefetch( &c->wp[from->wp], 0, 1 );
+	__builtin_prefetch( &c->pw->edges[0], 0, 1 );
 	if ( dbg ) {
 		printf( "edge roll from %.0f %.0f %.0f spd %.0f aim %.0f %.0f idx %d stand %d\n",
 			from->state.ps.origin[0], from->state.ps.origin[1], from->state.ps.origin[2],
@@ -1366,6 +1371,7 @@ int platChain( platWorld *pw, const platChainCfg *cfg, const char *planOut, cons
 	(void )reportOut;
 	memset( &windup, 0, sizeof( windup ) );
 	memset( &out, 0, sizeof( out ) );
+	platCacheAdvise( pw, 1 );
 	simInitPlayer( pw->w, &entry );
 	if ( cfg->seed && cfg->seedTicks > 0 ) {
 		plan sp = planParse( cfg->seed );

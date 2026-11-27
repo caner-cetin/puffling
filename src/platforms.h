@@ -167,6 +167,14 @@ int platChain( platWorld *pw, const platChainCfg *cfg, const char *planOut,
 
 void platDefaults( platParams *p );
 platWorld *platBuild( const simWorld *w, const platParams *p );
+/* Open the build and sweep cache for these parameters, or NULL. */
+platWorld *platCacheLoad( const simWorld *w, const platParams *p, int sweep );
+/* Write the built world and, when sweep is set, its swept edges. */
+int platCacheWrite( platWorld *pw, int sweep );
+/* Release an mmapped world; platFree calls this for a cached one. */
+void platCacheFree( platWorld *pw );
+/* Tell the kernel whether the next pass is a random search or linear. */
+void platCacheAdvise( platWorld *pw, int random );
 void platFree( platWorld *pw );
 
 int platCellCount( const platWorld *pw );

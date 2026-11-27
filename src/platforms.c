@@ -508,6 +508,10 @@ platWorld *platBuild( const simWorld *w, const platParams *prm ) {
 
 void platFree( platWorld *pw ) {
 	if ( !pw ) return;
+	if ( pw->cached ) {
+		platCacheFree( pw );
+		return;
+	}
 	free( pw->colStart );
 	free( pw->cells );
 	free( pw->nb );
@@ -1364,7 +1368,17 @@ int platformsMain( const simWorld *w, int argc, char **argv ) {
 		}
 	}
 	prm.verbose = 1;
-	pw = platBuild( w, &prm );
+	pw = platCacheLoad( w, &prm, sweep );
+	if ( !pw ) {
+		pw = platBuild( w, &prm );
+		if ( sweep ) {
+			platSweep( pw );
+			platCacheWrite( pw, 1 );
+			sweep = 0;   /* already swept and cached */
+		} else {
+			platCacheWrite( pw, 0 );
+		}
+	}
 	if ( hasRouteFrom ) {
 		pw->hasRouteFrom = 1;
 		pw->routeFrom[0] = routeFromX;
@@ -1381,7 +1395,7 @@ int platformsMain( const simWorld *w, int argc, char **argv ) {
 	if ( hasWf ) printWallFlights( pw, wfX, wfY, wfR, wfSpeed, wfHeading );
 	if ( hasWp ) printWallFromPlan( pw, w, wpPlan, wpX, wpY, wpR, wpStep );
 	if ( hasFl ) printFlights( pw, flX, flY, flR, flSpeed );
-	if ( sweep ) platSweep( pw );
+	if ( sweep && !pw->swept ) platSweep( pw );
 	if ( doRoute && platRoute( pw, rulerOut, landings ) < 0 ) rc = 1;
 	if ( chainOut && platChain( pw, &chainCfg, chainOut, chainReport ) < 0 ) rc = 1;
 	if ( verify && verifyFlights( pw ) ) rc = 1;

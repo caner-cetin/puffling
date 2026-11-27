@@ -741,6 +741,11 @@ static float brakeTime( float v, float target ) {
 static int relax( search *s, int site, float v, float hd, float g, int parent, int how, int data ) {
 	int key, idx;
 	rState *r;
+	/* the next site and its cell are a random 500 MB walk */
+	if ( site >= 0 && site < s->pw->nSites ) {
+		__builtin_prefetch( &s->pw->sites[site], 0, 1 );
+		__builtin_prefetch( &s->pw->cells[s->pw->sites[site].cell], 0, 1 );
+	}
 	if ( how == 3 ) {
 		if ( g < s->goalG ) {
 			if ( s->nSt == s->capSt ) {
@@ -1079,6 +1084,7 @@ int platRoute( platWorld *pw, const char *rulerOut, const char *landingsOut ) {
 		fprintf( stderr, "platforms: the map has no start or finish trigger\n" );
 		return -1;
 	}
+	platCacheAdvise( pw, 1 );
 	memset( &s, 0, sizeof( s ) );
 	s.pw = pw;
 	s.capSt = 1 << 16;

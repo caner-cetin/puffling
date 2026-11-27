@@ -97,6 +97,7 @@ add_executable(puffling
 	src/launch.c
 	src/arc.c
 	src/platforms.c
+	src/platcache.c
 	src/platroute.c
 	src/platwalls.c
 	src/platchain.c
