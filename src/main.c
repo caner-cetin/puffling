@@ -1289,6 +1289,24 @@ int main( int argc, char **argv ) {
 		}
 		pl = planParse( argv[3] );
 		if ( useBeam == 2 ) {
+			/* load the built graph; the hop pass is sim-based but the
+			 * slams' platforms come from this cache, never a rebuild */
+			platParams pp;
+			platWorld *pw;
+			platDefaults( &pp );
+			pp.verbose = 0;
+			pw = platCacheLoad( &w, &pp, 1 );
+			if ( pw ) {
+				static const float slamA[3] = { 7154.0f, -2963.0f, 3680.0f };
+				static const float slamB[3] = { -15731.0f, -14961.0f, 1479.0f };
+				int ca = platLocate( pw, slamA ), cb = platLocate( pw, slamB );
+				printf( "hop-dp: cache loaded; 582 slam cell %d plat %d, 698 wall cell %d plat %d\n",
+					ca, ca >= 0 ? platCellAt( pw, ca )->plat : -1,
+					cb, cb >= 0 ? platCellAt( pw, cb )->plat : -1 );
+				platFree( pw );
+			} else {
+				printf( "hop-dp: no platform cache for this BSP and params\n" );
+			}
 			ms = refineHops( &w, &pl, cfg.pop, cfg.iters );
 		} else {
 			ms = useBeam ? refineBeamSegments( &w, &pl, &cfg ) : refineSegments( &w, &pl, &cfg );

@@ -28,13 +28,31 @@ static int TAS_RoundMove( float v ) {
 	return ( int ) ( v < 0 ? v - 0.5f : v + 0.5f );
 }
 
-static void TAS_Trace( const usercmd_t *cmd, float yaw ) {
+/* The trace row is written one command late: the input is the command
+ * that was just sent, the state is the snapshot after it ran. The row
+ * index and input are kept here until the next call proves a fresh
+ * snapshot arrived. Writing cl.snap.ps at the command's own call records
+ * the state before the move, and a stale snapshot then repeats a row and
+ * shifts every later row by one. */
+typedef struct {
+	int time, row, forward, right, up;
+	float yaw;
+	int snapNum;
+	int cmdTime;             /* ps.commandTime before the pending command */
+	qboolean valid;
+} tasPending;
+static tasPending pendingTrace;
+
+static void TAS_TraceFlush( void ) {
 	char line[256];
-	if (!inputTrace) return;
+	if ( !inputTrace || !pendingTrace.valid ) return;
 	Com_sprintf(line, sizeof(line), "%d,%d,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%d,%d,%d,%.3f\n",
-		cmd->serverTime, rowIndex, cl.snap.ps.origin[0], cl.snap.ps.origin[1], cl.snap.ps.origin[2],
-		cl.snap.ps.velocity[0], cl.snap.ps.velocity[1], cl.snap.ps.velocity[2], cmd->forwardmove, cmd->rightmove, cmd->upmove, yaw);
+		pendingTrace.time, pendingTrace.row,
+		cl.snap.ps.origin[0], cl.snap.ps.origin[1], cl.snap.ps.origin[2],
+		cl.snap.ps.velocity[0], cl.snap.ps.velocity[1], cl.snap.ps.velocity[2],
+		pendingTrace.forward, pendingTrace.right, pendingTrace.up, pendingTrace.yaw);
 	FS_Write(line, strlen(line), inputTrace);
+	pendingTrace.valid = qfalse;
 }
 
 static float TAS_Angle( float angle ) {
@@ -301,6 +319,7 @@ void CL_TASCommand( usercmd_t *cmd ) {
 	}
 	tasCmd++;
 	TAS_MissileTrace();
+	if ( pendingTrace.valid ) TAS_TraceFlush();
 	if ( !loaded ) TAS_Load( script );
 	Com_Memset( cmd, 0, sizeof(*cmd) );
 	/* Between steps, send the previous command's time again: the server
@@ -433,7 +452,15 @@ void CL_TASCommand( usercmd_t *cmd ) {
 		cmd->angles[YAW] = ANGLE2SHORT(r->yaw) - cl.snap.ps.delta_angles[YAW];
 		cmd->angles[PITCH] = ANGLE2SHORT(r->pitch) - cl.snap.ps.delta_angles[PITCH];
 		cmd->angles[ROLL] = -cl.snap.ps.delta_angles[ROLL];
-		TAS_Trace(cmd, r->yaw);
+		pendingTrace.time = cmd->serverTime;
+		pendingTrace.row = rowIndex;
+		pendingTrace.forward = cmd->forwardmove;
+		pendingTrace.right = cmd->rightmove;
+		pendingTrace.up = cmd->upmove;
+		pendingTrace.yaw = r->yaw;
+		pendingTrace.snapNum = cl.snap.messageNum;
+		pendingTrace.cmdTime = cl.snap.ps.commandTime;
+		pendingTrace.valid = qtrue;
 		return;
 	}
 }

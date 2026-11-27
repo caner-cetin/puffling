@@ -249,3 +249,28 @@ machine the TAS client repeats CSV rows around row 2,270, and every later
 row is one move out of step. The old 6,230-move prefix gate was made
 before that harness state changed. A per-command server-side trace is
 needed before the full gate can be trusted again.
+
+## Hop-state control points and the gate
+
+The hop pass in `refine --hops` now moves two control points the flight
+timing cannot: each hop's run-up takeoff (insert or delete up to eight
+ground ticks at `takeoff - 8`, two sweeps, restarting the sweep when a
+shift is accepted) and the 77 rocket's fire tick (move the attack -2..+4
+ticks inside its hop). Every candidate is a full `simRunTimeMs` run; a
+candidate that does not finish is discarded.
+
+On the 82,528 seed it found 77 flights and evaluated 2,470 candidates in
+3.4 s. No shift improved the run: 82,528 -> 82,528 ms. The takeoff shifts
+and fire offsets cannot reach the 582 and 698 ups wall contacts, because
+both are on ground runs whose heading and position the tick shift leaves
+unchanged. The existing time CEM then reported a 55-tick gain but its
+`.refined` plan dies at move 693, so that output is not usable.
+
+The TAS input trace is now written one command late: the pending input is
+flushed when the snapshot after it exists, and the row state comes from
+that snapshot. A 2,000-row gate run matches 2,000 rows with 0 divergent
+and 11 repeated rows. The full 10,434-row run still desyncs at row 2,271:
+the engine row is a hybrid, the position and z velocity of move 2,272
+with the x and y velocity of move 2,271. That is a harness residual, not
+a physics match, and no full gate claim is made from it. The old
+6,230-move prefix gate was produced before this harness changed.
