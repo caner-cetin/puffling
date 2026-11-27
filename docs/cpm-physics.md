@@ -23,7 +23,7 @@ All of it is DeFRaG 1.91.25, `df_promode 1`, 8 ms moves (`pmove_msec 8`,
 | double jump | +100 ups when a jump comes within 400 ms of the last | `CPM_PM_JUMP_Z`, `CPM_JUMPTIME` |
 | walk speed | 320, 416 with haste (x1.3) | `ps.speed` |
 | step | 18 units | `STEPSIZE` |
-| velocity | the engine snaps velocity to integers every frame; the sim does the same | `SnapVector` in the pmove |
+| velocity | the engine snaps velocity to integers every frame with `rint`: ties go to the even integer (-2246.5 becomes -2246). The sim used to round ties away from zero, which split one kragle plan from the engine by 1 ups and lost the run | `trap_SnapVector` in `src/snap.c`, the engine's `Sys_SnapVector` |
 
 ## What each key pattern does in the air
 

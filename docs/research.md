@@ -162,6 +162,14 @@ showed: a corner's entry point and speed decide its exit, so the corner is
 optimized as one piece, not as the end of one segment and the start of
 another.
 
+## What was built
+
+`puffling optim` (`src/optim.c`, `docs/tools-and-traps.md`) is item 1
+below, with one addition the 55 ramp needed: block moves that turn 2-5
+consecutive hops together. Its progress objective (`--at-tick`) is the one
+that broke kragle's pool and ramp problems: kragle went from 52,144 to
+48,608 ms in the engine.
+
 ## What to build, in order
 
 1. **`refine`**, the bxt-rs optimizer over hop lists: the lattice writes

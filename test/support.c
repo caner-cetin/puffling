@@ -7,7 +7,6 @@
  * never step the pmove or load a world, so these are the only definitions
  * they need. */
 int simStepMs = SIM_STEP_MS;
-float simSnapMargin = 0.02f;
 
 int simGrounded( const playerState_t *ps ) {
 	return ps->groundEntityNum != ENTITYNUM_NONE;

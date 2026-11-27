@@ -153,6 +153,36 @@ where whole-section searches with the same health had stalled at 60-65 s.
 A search from the first changed landing, 1,500 rows earlier, drifted off
 the line and finished at 61 s.
 
+## optim: improving a finished plan
+
+Every `lattice --out P.tas` also writes `P.tas.hops`: the ruler, look, tick
+cap, the prefix length, and one line per hop (heading offset, side, jump
+mode). `puffling optim <bsp> --plan P.tas` reads it and hill-climbs it the
+way bxt-rs's Half-Life optimizer does (`docs/research.md`): change one hop,
+or shift 2-5 consecutive hops together, re-roll from the cached state
+before the change, keep only strict improvements. The hop controller
+regenerates every later tick, so a change does not break the rest of the
+run the way an open-loop row edit does. About 5,000 tries a second.
+
+- **Finish time** (default) tunes the hops near the end. A change far from
+  the finish rarely pays on finish time, because every hop after it was
+  tuned for the old state.
+- **`--at-tick T`** maximizes ruler progress at move T instead (alive, with
+  `--min-health`, within `--max-cross` of the ruler). Use it for a problem
+  in the middle of a run: a wall hit, a pool, a corner. A wall hit costs
+  distance here, where a time-to-box goal can reward it (landing on the
+  wall is sooner than clearing it). Then hand the improved state to a short
+  lattice search to the finish, and run finish-time `optim` on that.
+- **Fragility.** A run that touches a .5 rounding tie is ranked below any
+  that does not; with the default 0.02 margin nearly every long run touches
+  one, so the flag rarely decides anything. The snap model is now exact
+  (`docs/cpm-physics.md`), so this matters less than it did.
+- A seed that does not finish (or reach its goal) alive is refused.
+
+Kragle, all sim then engine: the late-section seed 52,392 ms went to
+52,032 in 60 s, better than the 150 s lattice (52,144). The 48,608 ms route
+came from the chain progress `optim` -> lattice -> finish `optim`.
+
 ## The engine gate
 
 ```

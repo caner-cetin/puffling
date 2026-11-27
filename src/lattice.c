@@ -1464,6 +1464,27 @@ int runLattice( const simWorld *w, const char *ruler, const latticeCfg *cfg, pla
 			if ( p.finished ) break;
 		}
 		ms = simRunTimeMs( &p );
+		if ( cfg->hopsOut ) {
+			/* the hop list `optim` mutates: the plan's first prefix-ticks
+			 * rows rebuild the root, then one hopGraphRollMode call per
+			 * line, root to finish */
+			FILE *hf = fopen( cfg->hopsOut, "w" );
+			if ( hf ) {
+				int pt = 0, r;
+				if ( useEntry ) for ( r = 0; r < pre.count; r++ ) pt += pre.rows[r].ticks;
+				fprintf( hf, "# puffling hops v1\n" );
+				fprintf( hf, "ruler %s\n", cfg->rulerPath ? cfg->rulerPath : ruler );
+				fprintf( hf, "look %.9g\n", (double)(cfg->look) );
+				fprintf( hf, "tick-cap %d\n", tickCap );
+				fprintf( hf, "walk-hop %d\n", cfg->walkHop );
+				fprintf( hf, "prefix-ticks %d\n", pt );
+				for ( i = chainCount - 1; i >= 0; i-- )
+					for ( hc = 0; hc < ( int )chainHops[i]; hc++ )
+						fprintf( hf, "hop %.9g %d %d\n", (double)(chosenOff[i]),
+							( int )chainSide[i], ( int )chainJump[i] );
+				fclose( hf );
+			}
+		}
 		if ( cfg->crashPrice > 0.0f || cfg->crashLossPrice > 0.0f )
 			printf( "lattice: %d states, %u expanded, %.2f s, first finish %.2f s, best %lld ms, cost %lld\n",
 				arena.count, expansions, ( nowMs() - t0 ) / 1000.0,

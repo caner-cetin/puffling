@@ -20,6 +20,7 @@
 #include "refine.h"
 #include "stitch.h"
 #include "lattice.h"
+#include "optim.h"
 #include "tbeam.h"
 #include "simstate.h"
 #include "follow.h"
@@ -173,6 +174,7 @@ int main( int argc, char **argv ) {
 			"  puffling contacts <bsp> <plan.tas> [--ruler R] [--all]\n"
 			"  puffling compare <bsp> <plan.tas> <engine-tas-inputs.csv> [--tolerance U]\n"
 			"  puffling lattice <bsp> [--ruler R] [--time S] [--out plan.tas] [--epsilon E] [--h-speed V] [--bucket B] [--headings N] [--sides] [--tick-cap N] [--walk-hop N] [--max-states N] [--look U] [--no-prestart] [--windup-to x y] [--fan] [--corner-windup] [--windup K] [--prefix plan --cut-from A --cut-step S [--cut-tick N] [--cut-air] [--cut-offset N] [--first-jump]] [--coarse U] [--pads] [--no-nav] [--max-cross U] [--goal-box x0 x1 y0 y1 z0 z1] [--goal-rl] [--goal-ammo N] [--goal-speed V] [--goal-health N] [--stall S] [--fan-speed V] [--max-launch-speed V] [--crashjunk] [--crash-price MS] [--crash-loss MS_PER_UPS] [--skims]\n"
+			"  puffling optim <bsp> --plan plan.tas [--hops plan.tas.hops] [--out out.tas] [--time S] [--rounds N] [--batch N] [--seed N] [--from-hop K] [--to-hop K] [--min-health H] [--goal-box x0 x1 y0 y1 z0 z1] [--goal-speed V] [--goal-health N] [--at-tick T] [--max-cross U] [--skim]\n"
 			"  puffling tbeam <bsp> --ruler R [--spawn x y z yaw] [--spawn-vel vx vy vz] [--spawn-jump ms] [--spawn-started step] [--dump-arc A N DIR] [--width N] [--ticks N] [--out plan.tas]\n"
 			"  puffling stitch <bsp> --refs R [--window N] [--from x y z vx vy vz yaw | --from-state FILE] [--out plan.tas]\n"
 			"  puffling follow <bsp> --refs LINE [--refs LINE ...] [--from x y z vx vy vz yaw | --from-state FILE] [--gravity N]\n"
@@ -832,6 +834,12 @@ int main( int argc, char **argv ) {
 			}
 		}
 		memset( &out, 0, sizeof( out ) );
+		{
+			static char hopsPath[4096];
+			snprintf( hopsPath, sizeof( hopsPath ), "%s.hops", outPath );
+			cfg.hopsOut = hopsPath;
+			cfg.rulerPath = ruler;
+		}
 		ms = runLattice( &w, ruler, &cfg, &out );
 		if ( ms >= 0 ) {
 			/* round-trip floats: planWrite's 4-decimal yaw can cross a
@@ -841,6 +849,54 @@ int main( int argc, char **argv ) {
 			if ( out.count ) printf( "wrote %s (%d rows)\n", outPath, out.count );
 		}
 		planFree( &out );
+		return ms >= 0 ? 0 : 1;
+	}
+	if ( !strcmp( argv[1], "optim" ) ) {
+		/* bxt-rs-style hill climbing over a lattice plan's hop list */
+		optimCfg cfg;
+		const char *planPath = NULL, *hopsPath = NULL, *outPath = NULL;
+		static char hopsBuf[4096], outBuf[4096];
+		int i, ms;
+		optimDefaults( &cfg );
+		for ( i = 3; i < argc; i++ ) {
+			if ( !strcmp( argv[i], "--plan" ) && i + 1 < argc ) planPath = argv[++i];
+			else if ( !strcmp( argv[i], "--hops" ) && i + 1 < argc ) hopsPath = argv[++i];
+			else if ( !strcmp( argv[i], "--out" ) && i + 1 < argc ) outPath = argv[++i];
+			else if ( !strcmp( argv[i], "--time" ) && i + 1 < argc ) cfg.seconds = atof( argv[++i] );
+			else if ( !strcmp( argv[i], "--rounds" ) && i + 1 < argc ) cfg.maxRounds = atoi( argv[++i] );
+			else if ( !strcmp( argv[i], "--batch" ) && i + 1 < argc ) cfg.batch = atoi( argv[++i] );
+			else if ( !strcmp( argv[i], "--seed" ) && i + 1 < argc ) cfg.seed = ( unsigned )strtoul( argv[++i], NULL, 10 );
+			else if ( !strcmp( argv[i], "--from-hop" ) && i + 1 < argc ) cfg.fromHop = atoi( argv[++i] );
+			else if ( !strcmp( argv[i], "--to-hop" ) && i + 1 < argc ) cfg.toHop = atoi( argv[++i] );
+			else if ( !strcmp( argv[i], "--min-health" ) && i + 1 < argc ) cfg.minHealth = atoi( argv[++i] );
+			else if ( !strcmp( argv[i], "--goal-speed" ) && i + 1 < argc ) cfg.goalSpeed = (float)(atof( argv[++i] ));
+			else if ( !strcmp( argv[i], "--goal-health" ) && i + 1 < argc ) cfg.goalHealth = atoi( argv[++i] );
+			else if ( !strcmp( argv[i], "--skim" ) ) cfg.skim = qtrue;
+			else if ( !strcmp( argv[i], "--at-tick" ) && i + 1 < argc ) cfg.atTick = atoi( argv[++i] );
+			else if ( !strcmp( argv[i], "--max-cross" ) && i + 1 < argc ) cfg.maxCross = (float)(atof( argv[++i] ));
+			else if ( !strcmp( argv[i], "--goal-box" ) && i + 6 < argc ) {
+				int b;
+				for ( b = 0; b < 6; b++ ) cfg.goalBox[b] = (float)(atof( argv[++i] ));
+				cfg.hasGoal = qtrue;
+			}
+			else {
+				fprintf( stderr, "optim: unknown option %s\n", argv[i] );
+				return 2;
+			}
+		}
+		if ( !planPath ) {
+			fprintf( stderr, "optim needs --plan\n" );
+			return 2;
+		}
+		if ( !hopsPath ) {
+			snprintf( hopsBuf, sizeof( hopsBuf ), "%s.hops", planPath );
+			hopsPath = hopsBuf;
+		}
+		if ( !outPath ) {
+			snprintf( outBuf, sizeof( outBuf ), "%s.optim.tas", planPath );
+			outPath = outBuf;
+		}
+		ms = runOptim( &w, planPath, hopsPath, outPath, &cfg );
 		return ms >= 0 ? 0 : 1;
 	}
 	if ( !strcmp( argv[1], "tbeam" ) ) {

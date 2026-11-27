@@ -280,6 +280,7 @@ Run `puffling` with no arguments for the built-in usage list.
 | `refine` | per-flight timing refinement after a plan |
 | `global` | yaw control-point refinement with CEM, CMA-ES or NLopt |
 | `windspeed` | windup speed search for a plan and a lip |
+| `optim` | hill climbing over a lattice plan's hop list (`<plan>.hops`): finish time, a goal box, or progress at a fixed move |
 | `flat` | a beam on a flat floor for strafe experiments |
 | `course` | a beam from the world start through a refs line |
 

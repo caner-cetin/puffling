@@ -31,6 +31,9 @@ typedef struct {
 	qboolean sides;      /* try both strafe sides per heading */
 	int walkHop;         /* extra no-jump edge: ticks the walk may run (0 = off) */
 	int tickCap;         /* most ticks one hop may roll */
+	const char *hopsOut; /* write the chosen hop list here for `optim`
+	                      * (NULL = do not write it) */
+	const char *rulerPath; /* the ruler, recorded in the hop list */
 	qboolean prestart;   /* run the circle-jump windup first */
 	qboolean crashJunk;  /* discard wall-slam survivors */
 	float crashPrice;    /* ms charged per slam (0 = free); steers without

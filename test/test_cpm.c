@@ -232,7 +232,26 @@ static void testAirControl( void ) {
 	TEST_ASSERT_DOUBLE_WITHIN( 1e-6, -30.0, ( double ) yaw );
 }
 
+void trap_SnapVector( float *v );
+
+/* The engine snaps velocity with rint (ties to even) on this build. The
+ * model rounded ties away from zero once and a kragle plan diverged by one
+ * ups at an exact -2246.5. */
+static void testSnapTiesToEven( void ) {
+	float v[3] = { -2246.5f, 2.5f, 3.5f };
+	float w[3] = { -2246.49f, 703.51f, -0.5f };
+	trap_SnapVector( v );
+	TEST_ASSERT_EQUAL_FLOAT( -2246.0f, v[0] );
+	TEST_ASSERT_EQUAL_FLOAT( 2.0f, v[1] );
+	TEST_ASSERT_EQUAL_FLOAT( 4.0f, v[2] );
+	trap_SnapVector( w );
+	TEST_ASSERT_EQUAL_FLOAT( -2246.0f, w[0] );
+	TEST_ASSERT_EQUAL_FLOAT( 704.0f, w[1] );
+	TEST_ASSERT_TRUE( w[2] == 0.0f );
+}
+
 void testCpm( void ) {
+	RUN_TEST( testSnapTiesToEven );
 	RUN_TEST( testStrafePushClampAndWishSpeed );
 	RUN_TEST( testStrafeYawAndProjection );
 	RUN_TEST( testStrafeVelocityAndClamp );

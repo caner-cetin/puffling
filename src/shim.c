@@ -163,30 +163,6 @@ void Com_Error( errorParm_t code, const char *fmt, ... ) {
 	exit( 1 );
 }
 
-/* The engine's game syscall G_SNAPVECTOR calls Q_SnapVector; on non-SSE
- * platforms that is round() (half away from zero). This is the QVM velocity
- * snap pmove ends with, so it must match exactly. */
-_Thread_local int simSnapFragile;
-float simSnapMargin = 0.02f;   /* on by default: a plan that steps on a .5 tie is a coin flip in the engine */
-
-void trap_SnapVector( float *v ) {
-	/* a component this close to a .5 tie rounds by its last bits, and
-	 * the engine's QVM arithmetic and this native build can disagree
-	 * there (measured: vy 703 in the engine, 704 here, at Stone Halls'
-	 * second corner). Searches that hunt rounding gains must avoid it */
-	int i;
-	for ( i = 0; i < 3; i++ ) {
-		float f = fabsf( v[i] - truncf( v[i] ) );
-		if ( fabsf( f - 0.5f ) < simSnapMargin ) simSnapFragile = 1;
-	}
-	/* The original id G_SnapVector, in float: the addition rounds the sum
-	 * to float before the floor/ceil, so a value a hair under .5 goes up,
-	 * the way the engine's snap does. round() in double does not. */
-	v[0] = v[0] < 0.0f ? ceilf( v[0] - 0.5f ) : floorf( v[0] + 0.5f );
-	v[1] = v[1] < 0.0f ? ceilf( v[1] - 0.5f ) : floorf( v[1] + 0.5f );
-	v[2] = v[2] < 0.0f ? ceilf( v[2] - 0.5f ) : floorf( v[2] + 0.5f );
-}
-
 /* Copied verbatim from bg_misc.c: the only bg_pmove dependency outside
  * bg_pmove.c/bg_slidemove.c, so the real bg_misc.c (item tables, several
  * thousand lines) need not be linked. */

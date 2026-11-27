@@ -5,7 +5,62 @@ are history; several of their claims are wrong (listed at the end of
 `docs/tools-and-traps.md`). CPM 8 ms, gravity 800, rules
 `df19125-cpm-8ms-v1`, BSP checksum `-217289684`. The CPM record is 47.416 s.
 
-## Current best: 52,144 ms, engine-validated
+## Current best: 47,848 ms, engine-validated
+
+`build/plans/kragle/kragle-47848.tas`: **47,848 ms in sim and engine**,
+`VALIDATION PASS`, 0 divergent rows, minimum health 10. Gate
+`build/gate-kragle-47848/result.json`. 0.43 s above the 47.416 record.
+
+It is the 48,608 ms plan with a faster start-to-t7 prefix spliced in at the
+t7 teleport. A teleport fixes the movement state, so the time to reach it
+is the only thing the prefix changes. Lattice from cut 381 (the first
+landing after the start line), ruler `s0-ruler.txt` (its own CSV rows 180
+to 1,827 every 25, `# warp`, the t7 destination, the 89 landing, `# end`),
+`--goal-box -4600 -1800 500 1700 3100 3125 --goal-health 100 --tick-cap
+300`, fan 40, 60 s: the teleport at row 1,733 instead of 1,828, health 110
+instead of 104. `--tick-cap 300` is needed: the drop into the net, the
+teleport and the fall to 89 do not fit in the default 120-tick hop, and
+without it the search stops at the hall end. `optim` on the goal then gave
+4 moves at 89 but no earlier teleport. The spliced tail compared identical
+to the old one over 4,364 rows.
+
+## Previous best: 48,608 ms, engine-validated
+
+`build/plans/kragle/kragle-48608.tas`: **48,608 ms in sim and engine**,
+`VALIDATION PASS`, 0 divergent rows (37 repeated client rows), finished,
+minimum health 10. Gate `build/gate-kragle-48608/result.json`. The record is
+47.416 s: 1.19 s to go.
+
+It is the 52,144 ms route up to the 89 landing, then:
+
+1. **89 to the lip** (`s89-v900-15.tas`, below): lip at 1,428 ups, 1.7 s
+   earlier.
+2. **Rocket jump** (`arc ... --yaw -96 --fire 0`, `s89r-96.tas`): 77 landing
+   at (6,927, -6,180), 1,439 ups, plan row 3,664.
+3. **55 onto the ramp top**: lattice from cut 3865 along `ramp-full-ruler.txt`
+   (77 landing, 55's west end, the ramp top at (4,480, -8,250), down the
+   ramp, then `k52.csv` from row 4,410 every 20), fan 40, 15 s:
+   `rf-40.tas`, 57,120 ms. It clears the ramp; searches aimed from 55's
+   south edge all hit the ramp's side.
+4. **Past the pool**: `optim --at-tick 4801 --min-health 10`, 90 s, on
+   `rf-40.tas`: at move 4,801 the runner is at x -1,942 going 2,260 ups,
+   about 3.5 s ahead of the old line. The seed had landed in the pool at
+   (2,780, -13,020) and dropped to 350 ups.
+5. **To the finish**: lattice from that plan, cut 4700 (lands at 4,793),
+   ruler `old4900-ruler.txt` (`k52.csv` from row 4,900), fan 25, 40 s:
+   48,904 ms. Then `optim` 120 s: 48,608 ms.
+
+A first version (48,448 ms in the old sim) diverged in the engine at
+row 4,540: the engine snaps velocity ties to even, the sim rounded them away
+from zero (`docs/cpm-physics.md`). After that fix the sim reproduces the
+failed engine trace exactly, and step 5 was redone under the fixed model.
+
+The remaining losses, from `kragle-48608.tas`: the 0.5 s grounded restart at
+89 (still in this prefix), the turn onto the ramp top (1,595 to 1,011 ups),
+the last section's two climbs north (1,200-1,500 ups), and health 10 at the
+end, which leaves no room for harder landings.
+
+## Previous best: 52,144 ms, engine-validated
 
 `build/plans/kragle/kragle-52144-safe.tas`: **52,144 ms in sim and engine**,
 finished, alive, minimum health 10. Gate

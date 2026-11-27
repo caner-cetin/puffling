@@ -72,6 +72,7 @@ add_executable(puffling
 	src/verify.c
 	src/sha256.c
 	src/shim.c
+	src/snap.c
 	src/sim.c
 	src/plan.c
 	src/search.c
@@ -89,6 +90,7 @@ add_executable(puffling
 	src/dp.c
 	src/hop.c
 	src/lattice.c
+	src/optim.c
 	src/tbeam.c
 	src/ruler.c
 	src/view.c
@@ -196,6 +198,7 @@ if(PUFFLING_SIM_CPU_FLAGS)
 		src/search.c
 		src/beamlogic.c
 		src/lattice.c
+		src/optim.c
 		src/latticekey.c
 		src/contactclass.c
 		src/refine.c
@@ -252,6 +255,7 @@ add_executable(puffling_tests
 	src/followcost.c
 	src/contactclass.c
 	src/latticekey.c
+	src/snap.c
 )
 
 target_include_directories(puffling_tests PRIVATE
