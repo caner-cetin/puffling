@@ -28,6 +28,7 @@
 #include "optim.h"
 #include "par.h"
 #include "stitch.h"
+#include "cm_public.h"
 
 #define OPTIM_EXTRA_HOPS 64
 
@@ -102,12 +103,14 @@ void optimDefaults( optimCfg *c ) {
 	c->minHealth = 1;
 	c->maxCross = 500.0f;
 	c->maxDrop = 250.0f;
+	c->floorDepth = 300.0f;
 }
 
 static int optimAtGoal( const optimCfg *cfg, const simPlayer *p ) {
 	const float *b = cfg->goalBox;
 	return cfg->hasGoal && !p->dead && simGrounded( &p->ps )
 		&& ( cfg->goalHealth <= 0 || p->ps.stats[STAT_HEALTH] >= cfg->goalHealth )
+		&& ( cfg->goalAmmo <= 0 || ( p->hasRL && p->ps.ammo[WP_ROCKET_LAUNCHER] >= cfg->goalAmmo ) )
 		&& ( cfg->goalSpeed <= 0.0f || p->ps.velocity[0] * p->ps.velocity[0]
 			+ p->ps.velocity[1] * p->ps.velocity[1] >= cfg->goalSpeed * cfg->goalSpeed )
 		&& p->ps.origin[0] >= b[0] && p->ps.origin[0] <= b[1]
@@ -163,6 +166,18 @@ static optimScore optimRoll( const optimCtx *c, int k, const optimGene *alt,
 			if ( c->cfg->maxCross > 0.0f && fabsf( cross ) > c->cfg->maxCross ) {
 				sc.ok = 0;
 				return sc;
+			}
+			if ( c->cfg->floorDepth > 0.0f ) {
+				static const vec3_t fmins = { -15, -15, -24 }, fmaxs = { 15, 15, 32 };
+				trace_t tr;
+				vec3_t down;
+				VectorCopy( q.ps.origin, down );
+				down[2] -= c->cfg->floorDepth;
+				CM_BoxTrace( &tr, q.ps.origin, down, fmins, fmaxs, 0, MASK_PLAYERSOLID, qfalse );
+				if ( tr.fraction >= 1.0f ) {
+					sc.ok = 0;
+					return sc;
+				}
 			}
 			if ( c->cfg->maxDrop > 0.0f && seg >= 0 && seg < c->refCount ) {
 				float zLow = c->refs[seg].z;

@@ -5,7 +5,46 @@ are history; several of their claims are wrong (listed at the end of
 `docs/tools-and-traps.md`). CPM 8 ms, gravity 800, rules
 `df19125-cpm-8ms-v1`, BSP checksum `-217289684`. The CPM record is 47.416 s.
 
-## Current best: 47,376 ms, engine-validated, under the record
+## Current best: 43,872 ms, engine-validated
+
+`build/plans/kragle/kragle-43872.tas`: **43,872 ms in sim and engine**,
+`VALIDATION PASS`, 0 divergent rows, 36 jumps, peak 2,620 ups, finished
+with 71 health (minimum 71). Gate `build/gate-kragle-43872/result.json`.
+3.54 s under the 47.416 s record.
+
+**No rocket jump.** At 1,727 ups a plain jump from the lip lands on 77's
+north tip (7,022, -4,797); the old notes' threshold of 1,770 ups was
+measured to a landing further south. That skips the launcher-dependent
+flight (about 2 s), the 50 self-damage and every health detour after it.
+The launcher is still taken on the way (the lip goal asks for it) but not
+used.
+
+Construction, all from `kragle-47376.tas` (start-to-t7 prefix unchanged):
+
+1. **89 to the lip**: lattice from cut 1928 (lands at 2017) along
+   `s89b-ruler.txt` (its own CSV rows 1,727-3,260 every 20, `# end`), fan
+   25, 40 s, goal the lip box with `--goal-ammo 1 --goal-health 100
+   --goal-speed 900`: 27,400 ms of moves at 1,071 ups. Then `optim` with
+   the same goal and `--goal-speed 1000`, 120 s: **26,896 ms, 1,727 ups**
+   (the old lip was 27,640 ms, 1,429 ups).
+2. **Lip to 77**: `arc --prefix s89b-o.tas --prefix-ticks 3162 --yaw -95
+   --jump1 0`, no fire: lands at move 3,455 (the rocket route landed at
+   3,711 with 1,439 ups and 45 health).
+3. **77 to the ramp and the pool**: lattice from 3455 along `j77-ruler.txt`
+   (77, 55's west end, the ramp top, the old line), fan 25: 53,584 ms with
+   a ramp slam and the pool. `optim --at-tick 3901 --max-drop 80` put the
+   runner on the ramp at 1,927 ups; `--at-tick 4101` carried it over the
+   pool at 2,098; `--at-tick 4501` gave (-5,401, -13,528) at 2,558 ups,
+   about 2.7 s ahead of the 47,376 ms route there.
+4. **To the finish**: lattice from the landing at row 4,250 (cut 4451)
+   along the 47,376 ms route's path, fan 25, 40 s: 43,872 ms. `optim` on
+   finish time found nothing more in 120 s.
+
+The floor check (`--floor-depth`, default 300) was added on the way: a
+progress run beside the ramp sat at floor height over the void and scored
+well while falling.
+
+## Earlier: 47,376 ms, engine-validated, under the record
 
 `build/plans/kragle/kragle-47376.tas`: **47,376 ms in sim and engine**,
 `VALIDATION PASS`, 0 divergent rows, minimum health 10. Gate

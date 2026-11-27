@@ -18,6 +18,7 @@ typedef struct {
 	float goalBox[6];
 	float goalSpeed;     /* ...at this horizontal speed or more */
 	int goalHealth;      /* ...with this much health or more */
+	int goalAmmo;        /* ...with this many rockets or more */
 	qboolean skim;       /* allow the wall-skim jump mode in mutations */
 	int atTick;          /* > 0: maximize ruler progress at this move
 	                      * instead of minimizing the time (bxt-rs's fixed-
@@ -30,6 +31,10 @@ typedef struct {
 	                      * lower end of its ruler segment (0 = off): a run
 	                      * that cuts a corner over the void scores well and
 	                      * then falls into a reset net */
+	float floorDepth;    /* progress mode: reject a state with no floor
+	                      * within this far below it (0 = off): beside the
+	                      * kragle ramp a run sat at floor height over the
+	                      * void and scored well while falling */
 	float maxCross;      /* progress mode: reject a state farther than this
 	                      * from the ruler (a fall projects onto a far
 	                      * segment and scores as progress) */

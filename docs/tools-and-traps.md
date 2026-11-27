@@ -190,6 +190,12 @@ run the way an open-loop row edit does. About 5,000 tries a second.
   it sooner splices onto any validated tail (`Splicing at teleports`).
   Other teleports, such as a reset net back to the section start, do not
   count. Kragle's start-to-t7 prefix went from row 1,828 to 1,674 this way.
+- **`--floor-depth U`** (progress mode, default 300) rejects a state with
+  no floor within U straight below (a box trace with the player box). A
+  run beside a ramp at floor height over the void passes the height check
+  and still falls.
+- **`--goal-ammo N`** as in the lattice: a lip goal that forgets the
+  launcher otherwise counts a run that skipped it.
 - **`--max-drop U`** (progress mode, default 250) rejects a state more than
   U below its ruler segment. Without it a run that flies over the void
   past a corner scores as progress and then falls into a reset net.

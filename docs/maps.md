@@ -52,6 +52,16 @@ needs horizontal reach before the net's z band: with a jump's 270 ups up,
 the time to drop `h` units is `(270 + sqrt(270^2 + 1600 h)) / 800` seconds,
 and the speed needed is the horizontal distance over that time.
 
+## Re-measure every "impossible" gap at the speed you now reach
+
+Thresholds in the notes are measured at the speed and landing point of the
+day. Kragle's lip-to-77 jump was "impossible, 1,770 ups needed" for weeks;
+once the 89 segment reached the lip at 1,727 ups, a plain jump landed on
+77's north tip, 3 units inside the floor, and the rocket jump (and its 50
+damage, and the health detours it forced) dropped out of the route: 3.5 s.
+After any segment gets faster, re-run `arc` for each gap after it before
+assuming the old technique.
+
 ## Walls and enclosures
 
 The top view shows floors, not walls. Sections are often closed boxes.
