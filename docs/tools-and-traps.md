@@ -117,6 +117,14 @@ A ruler is the polyline the hops aim along and the arc the search counts.
   A placed speed is not a reachable state: "44 to 60 at 1,500 ups" was
   recorded as validated while the real state carried 1,297.
 
+## Trigger contact
+
+Teleports use the engine's contact test: a zero-length
+`CM_TransformedBoxTrace` of the player box against the trigger model, as
+`SV_EntityContact` does. The box overlap against brush bounds alone said
+"touch" for a kragle run grazing net 11 by 0.4 units, one move before the
+engine. A plan that grazes a trigger is still worth a look in the gate.
+
 ## Splicing at teleports
 
 A teleport fixes the state, so the rows after it can be moved onto any
@@ -173,11 +181,21 @@ run the way an open-loop row edit does. About 5,000 tries a second.
   distance here, where a time-to-box goal can reward it (landing on the
   wall is sooner than clearing it). Then hand the improved state to a short
   lattice search to the finish, and run finish-time `optim` on that.
-- **Fragility.** A run that touches a .5 rounding tie is ranked below any
-  that does not; with the default 0.02 margin nearly every long run touches
-  one, so the flag rarely decides anything. The snap model is now exact
-  (`docs/cpm-physics.md`), so this matters less than it did.
+- **Fragility** (touching a .5 rounding tie) is printed, not ranked. With
+  the 0.02 margin nearly every long run touches one, and ranking by it let
+  a candidate that went nowhere win. The snap model is exact now
+  (`docs/cpm-physics.md`).
+- **`--to-teleport`** ends at the seed's own next teleport and minimizes
+  its move. A teleport fixes the movement state, so a prefix that reaches
+  it sooner splices onto any validated tail (`Splicing at teleports`).
+  Other teleports, such as a reset net back to the section start, do not
+  count. Kragle's start-to-t7 prefix went from row 1,828 to 1,674 this way.
+- **`--max-drop U`** (progress mode, default 250) rejects a state more than
+  U below its ruler segment. Without it a run that flies over the void
+  past a corner scores as progress and then falls into a reset net.
 - A seed that does not finish (or reach its goal) alive is refused.
+- A hop list's `prefix-ticks` counts plan rows (moves minus the 200 settle
+  moves). After splicing a shorter prefix in front, subtract the shift.
 
 Kragle, all sim then engine: the late-section seed 52,392 ms went to
 52,032 in 60 s, better than the 150 s lattice (52,144). The 48,608 ms route

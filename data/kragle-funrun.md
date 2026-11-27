@@ -5,7 +5,38 @@ are history; several of their claims are wrong (listed at the end of
 `docs/tools-and-traps.md`). CPM 8 ms, gravity 800, rules
 `df19125-cpm-8ms-v1`, BSP checksum `-217289684`. The CPM record is 47.416 s.
 
-## Current best: 47,848 ms, engine-validated
+## Current best: 47,376 ms, engine-validated, under the record
+
+`build/plans/kragle/kragle-47376.tas`: **47,376 ms in sim and engine**,
+`VALIDATION PASS`, 0 divergent rows, minimum health 10. Gate
+`build/gate-kragle-47376/result.json`. The CPM record is 47.416 s: this is
+40 ms under it.
+
+Same tail as 48,608 / 47,848; only the start-to-t7 prefix changed again:
+the teleport into net 11 at CSV row 1,674 (was 1,733, then 1,682). Found by
+lattice seeds over cut ticks 381-861 and fans 15-90 on `s0-ruler.txt`
+(`--tick-cap 300`, goal at 89), each followed by `optim --to-teleport
+--min-health 100`. The winner: cut 661, fan 25, then `optim` (15,000 ms of
+moves to the teleport). Most seeds converge to 15,040-15,064 ms.
+
+Two model corrections came out of the gates on the way:
+
+- A first 47,376 plan teleported one move earlier in the sim than in the
+  engine: the runner grazed net 11 by 0.4 units, inside the brush's bounds
+  but not inside the brush. Teleports now use the engine's own contact
+  test, a zero-length `CM_TransformedBoxTrace` against the trigger model
+  (`SV_EntityContact`). Every earlier kragle trace still compares clean.
+- `optim` progress runs that cut the far-west corner over the void scored
+  well and then fell; `--max-drop` (default 250) rejects states far below
+  the ruler, and 80 keeps a run on the route's floors.
+
+Still open: the far-west wall at move ~5,465 in the tail ((-16,290,
+-14,961), 2,344 to 1,413 ups; the old 52.7 s line hits it too), the 0.5 s
+standing restart at 89, and the pre-start: the line is crossed at about
+700 ups after a 1 s straight run, and the 512-unit spawn platform has room
+for a circling speed build (`windup` only searches straight runs).
+
+## Earlier: 47,848 ms, engine-validated
 
 `build/plans/kragle/kragle-47848.tas`: **47,848 ms in sim and engine**,
 `VALIDATION PASS`, 0 divergent rows, minimum health 10. Gate

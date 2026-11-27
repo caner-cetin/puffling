@@ -45,10 +45,11 @@ typedef struct {
 	int used;       /* genes rolled, extra repeats of the last one included */
 	int steps;      /* sim steps when done */
 	int health;
-	int fragile;    /* some move came within simSnapMargin of a .5 tie: the
-	                 * engine may round it the other way (kragle 48,448 ms:
-	                 * vx -2,247 here, -2,246 in the engine, then 1,633
-	                 * divergent rows) */
+	int tele;       /* the teleport that ended a --to-teleport run */
+	int fragile;    /* some move came within simSnapMargin of a .5 tie.
+	                 * Reported only: with the snap model exact (rint, ties
+	                 * to even) it does not predict divergence, and ranking
+	                 * by it once let a run that went nowhere win */
 } optimScore;
 
 typedef struct {
@@ -63,6 +64,8 @@ typedef struct {
 	int n;
 	const simPlayer *cache;   /* cache[k]: the state before gene k */
 	const unsigned char *cacheFrag; /* fragile before gene k */
+	int teleportsAtRoot;
+	int teleportIndex;    /* the seed's teleport; -1 until the seed is rolled */
 	int limitSteps;           /* prune: past this, the run cannot win */
 	/* the round's mutants: gene `at` replaced by `gene` */
 	const int *at;
@@ -98,6 +101,7 @@ void optimDefaults( optimCfg *c ) {
 	c->seed = 1;
 	c->minHealth = 1;
 	c->maxCross = 500.0f;
+	c->maxDrop = 250.0f;
 }
 
 static int optimAtGoal( const optimCfg *cfg, const simPlayer *p ) {
@@ -111,7 +115,10 @@ static int optimAtGoal( const optimCfg *cfg, const simPlayer *p ) {
 		&& p->ps.origin[2] >= b[4] && p->ps.origin[2] <= b[5];
 }
 
-static int optimDone( const optimCfg *cfg, const simPlayer *p ) {
+static int optimDone( const optimCfg *cfg, const simPlayer *p, int teleportsAtRoot ) {
+	/* a reset net back to the section start also teleports: only the
+	 * teleport the seed reached counts (optimTeleportIndex) */
+	if ( cfg->toTeleport ) return p->teleportCount > teleportsAtRoot;
 	return cfg->hasGoal ? optimAtGoal( cfg, p ) : ( p->finished ? 1 : 0 );
 }
 
@@ -157,16 +164,28 @@ static optimScore optimRoll( const optimCtx *c, int k, const optimGene *alt,
 				sc.ok = 0;
 				return sc;
 			}
+			if ( c->cfg->maxDrop > 0.0f && seg >= 0 && seg < c->refCount ) {
+				float zLow = c->refs[seg].z;
+				if ( seg + 1 < c->refCount && c->refs[seg + 1].z < zLow ) zLow = c->refs[seg + 1].z;
+				if ( q.ps.origin[2] < zLow - c->cfg->maxDrop ) {
+					sc.ok = 0;
+					return sc;
+				}
+			}
 			sc.spd = sqrtf( q.ps.velocity[0] * q.ps.velocity[0] + q.ps.velocity[1] * q.ps.velocity[1] );
 			return sc;
 		}
-		if ( optimDone( c->cfg, &q ) ) {
+		if ( c->cfg->toTeleport && q.teleportCount > c->teleportsAtRoot
+			&& c->teleportIndex >= 0 && q.teleportIndex != c->teleportIndex ) return sc;
+		if ( optimDone( c->cfg, &q, c->teleportsAtRoot ) ) {
 			sc.health = q.ps.stats[STAT_HEALTH];
 			if ( sc.health < c->cfg->minHealth ) return sc;
 			sc.ok = 1;
 			sc.used = g + 1;
 			sc.steps = q.steps;
-			sc.t = c->cfg->hasGoal ? q.steps * SIM_STEP_MS : simRunTimeMs( &q );
+			sc.tele = q.teleportIndex;
+			sc.t = c->cfg->toTeleport ? q.teleportStep * SIM_STEP_MS
+				: c->cfg->hasGoal ? q.steps * SIM_STEP_MS : simRunTimeMs( &q );
 			sc.val = ( float )sc.t;
 			sc.spd = sqrtf( q.ps.velocity[0] * q.ps.velocity[0] + q.ps.velocity[1] * q.ps.velocity[1] );
 			return sc;
@@ -180,7 +199,6 @@ static optimScore optimRoll( const optimCtx *c, int k, const optimGene *alt,
 static int optimBetter( const optimScore *a, const optimScore *b ) {
 	if ( !a->ok ) return 0;
 	if ( !b->ok ) return 1;
-	if ( a->fragile != b->fragile ) return !a->fragile;
 	if ( a->val < b->val - 0.01f ) return 1;
 	if ( a->val > b->val + 0.01f ) return 0;
 	return a->spd > b->spd + 0.5f;
@@ -327,8 +345,14 @@ int runOptim( const simWorld *w, const char *planPath, const char *hopsPath,
 	ctx.n = n;
 	ctx.cache = cache;
 	ctx.cacheFrag = cacheFrag;
+	ctx.teleportsAtRoot = root.teleportCount;
+	ctx.teleportIndex = -1;
 	cache[0] = root;
 	best = optimRoll( &ctx, 0, NULL, 1, 0.0f, 0, cache, cacheFrag, NULL );
+	if ( cfg->toTeleport && best.ok ) {
+		ctx.teleportIndex = best.tele;
+		printf( "optim: the seed's teleport is %d\n", best.tele );
+	}
 	if ( !best.ok ) {
 		fprintf( stderr, "optim: the seed does not reach its %s alive with %d health\n",
 			cfg->hasGoal ? "goal" : "finish", cfg->minHealth );
@@ -430,7 +454,7 @@ int runOptim( const simWorld *w, const char *planPath, const char *hopsPath,
 			if ( cfg->atTick > 0 && sc.val < best.val - 1.0f )
 				printf( "optim: %.1f s, round %d, hop %d: arc %.1f (speed %.0f, health %d)\n",
 					( optimNowMs() - t0 ) / 1000.0, rounds, k, (double)(-sc.val), (double)(sc.spd), sc.health );
-			else if ( cfg->atTick <= 0 && ( sc.t < best.t || sc.fragile < best.fragile ) )
+			else if ( cfg->atTick <= 0 && sc.t < best.t )
 				printf( "optim: %.1f s, round %d, hop %d: %d ms (speed %.0f, health %d%s)\n",
 					( optimNowMs() - t0 ) / 1000.0, rounds, k, sc.t, (double)(sc.spd), sc.health,
 					sc.fragile ? ", fragile" : "" );
@@ -441,7 +465,7 @@ int runOptim( const simWorld *w, const char *planPath, const char *hopsPath,
 	printf( "optim: %d rounds, %lld tries, %lld accepted, %.1f s, best %d %s, %d hops%s\n",
 		rounds, tries, accepted, ( optimNowMs() - t0 ) / 1000.0,
 		cfg->atTick > 0 ? ( int )( -best.val ) : best.t, cfg->atTick > 0 ? "arc" : "ms", n,
-		best.fragile ? ", fragile: the engine may diverge" : "" );
+		best.fragile ? ", touches a .5 tie" : "" );
 
 	for ( i = 0; i < prefix.count; i++ ) {
 		const planRow *r = &prefix.rows[i];

@@ -44,6 +44,8 @@ typedef struct {
 	vec3_t boxMins[SIM_TRIGGER_BOXES], boxMaxs[SIM_TRIGGER_BOXES];
 	vec3_t dest;          /* the target_teleporter's origin */
 	vec3_t angles;        /* its s.angles: "angle" yaw, zero when absent */
+	int handle;           /* the inline model's clip handle: the touch test is
+	                       * the engine's own zero-length box trace against it */
 } simTeleport;
 
 typedef struct {
@@ -114,6 +116,9 @@ typedef struct {
 	int lastTeleport;       /* teleport index the last simStep fired, -1 none.
 	                         * The nav's pad flights read it to know which
 	                         * destination the game really sent the runner to. */
+	int teleportCount;      /* teleports fired since simInitPlayer */
+	int teleportStep;       /* steps after the last of them */
+	int teleportIndex;      /* which teleport that was */
 	int hasteMask;          /* item_haste pickups touched, bit i = world haste i */
 	int rlNext[8];          /* step each launcher is back from its respawn; 0 = there */
 	int healthNext[16];     /* the same for each health item */

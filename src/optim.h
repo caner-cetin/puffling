@@ -23,6 +23,13 @@ typedef struct {
 	                      * instead of minimizing the time (bxt-rs's fixed-
 	                      * frame objective). A wall hit then costs distance,
 	                      * where a time-to-box goal can reward it */
+	qboolean toTeleport; /* end at the next teleport and minimize its move:
+	                      * a teleport fixes the movement state, so a prefix
+	                      * that reaches it sooner splices onto any tail */
+	float maxDrop;       /* progress mode: reject a state this far below the
+	                      * lower end of its ruler segment (0 = off): a run
+	                      * that cuts a corner over the void scores well and
+	                      * then falls into a reset net */
 	float maxCross;      /* progress mode: reject a state farther than this
 	                      * from the ruler (a fall projects onto a far
 	                      * segment and scores as progress) */

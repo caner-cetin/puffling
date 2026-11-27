@@ -518,6 +518,7 @@ static void simFindGameTriggers( simWorld *w, const simEnt *ents, int count ) {
 			if ( w->nTeleports == 16 ) continue;
 			t = &w->teleports[w->nTeleports];
 			memset( t, 0, sizeof( *t ) );
+			t->handle = ( int )handle;
 			t->boxCount = boxes;
 			for ( k = 0; k < boxes; k++ ) {
 				VectorCopy( boxMins[k], t->boxMins[k] );
@@ -1114,10 +1115,28 @@ void simStep( const simWorld *w, simPlayer *p, const simCmd *cmd ) {
 					break;
 				}
 			}
+			if ( touched ) {
+				/* the box overlap is only the broad phase. The engine's
+				 * trap_EntityContact is a zero-length box trace against
+				 * the trigger's brushes (SV_EntityContact); a box that
+				 * grazes the brush bounds can still be outside it. On
+				 * kragle the sim teleported into net 11 one move before
+				 * the engine with 0.4 units of overlap. */
+				trace_t tr;
+				vec3_t mn, mx;
+				VectorAdd( p->ps.origin, playerMins, mn );
+				VectorAdd( p->ps.origin, playerMaxs, mx );
+				CM_TransformedBoxTrace( &tr, vec3_origin, vec3_origin, mn, mx,
+					( clipHandle_t )t->handle, -1, vec3_origin, vec3_origin, qfalse );
+				touched = tr.startsolid ? 1 : 0;
+			}
 			if ( !touched ) continue;
 			VectorCopy( t->dest, p->ps.origin );
 			p->ps.origin[2] += 1;
 			p->lastTeleport = ti;
+			p->teleportCount++;
+			p->teleportStep = p->steps;
+			p->teleportIndex = ti;
 			/* TeleportPlayer: spit the player out at 400 along the
 			 * destination angles, and hold control for 160 ms */
 			AngleVectors( t->angles, forward, NULL, NULL );
