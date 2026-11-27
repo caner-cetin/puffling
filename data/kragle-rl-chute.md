@@ -1,5 +1,8 @@
 # kragle-funrun: the launcher, the chutes and the 77 rocket jump
 
+> History. The current kragle state is `data/kragle-funrun.md`. Some claims
+> here were later found wrong; see the end of `docs/tools-and-traps.md`.
+
 Measured from `dd39eb3` plus the launch-policy, launcher and prefix
 tool changes on `kragle-arc`. CPM, `df_promode 1`, 8 ms, gravity 800,
 rules `df19125-cpm-8ms-v1`.

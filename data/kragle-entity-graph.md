@@ -1,5 +1,8 @@
 # kragle-funrun: the entity graph and the exact shortcut blockers
 
+> History. The current kragle state is `data/kragle-funrun.md`. Some claims
+> here were later found wrong; see the end of `docs/tools-and-traps.md`.
+
 The tools read the BSP and the engine's collision model, not the map's
 readme and not the earlier route notes. CPM, `df_promode 1`, 8 ms, gravity
 800, rules key `df19125-cpm-8ms-v1`. Map `build/data/kragle-funrun.bsp`,

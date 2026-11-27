@@ -108,6 +108,7 @@ typedef struct {
 	                         * The nav's pad flights read it to know which
 	                         * destination the game really sent the runner to. */
 	int hasteMask;          /* item_haste pickups touched, bit i = world haste i */
+	int rlMask;             /* weapon_rocketlauncher pickups taken, bit i = world RL i */
 	int waterlevel, watertype; /* the pmove's PM_SetWaterLevel result; the
 	                            * search key must not merge a swimmer with
 	                            * the same position and speed in air */

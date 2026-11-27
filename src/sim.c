@@ -261,6 +261,7 @@ static void simTrace( trace_t *results, const vec3_t start, const vec3_t mins, c
  * and the lava check once, and the map has one small pool. Away from
  * every liquid brush the answer has no liquid bit, and those callers read
  * nothing else (PM_CheckWaterJump's solid test runs only in water). */
+#define SIM_CPM_KNOCK_XY 1.1273f
 #define SIM_LIQUID_MAX 256
 static vec3_t simLiquidMins[SIM_LIQUID_MAX], simLiquidMaxs[SIM_LIQUID_MAX];
 static int simLiquidCount = -1;   /* -1: too many, always ask the tree */
@@ -866,16 +867,21 @@ void simStep( const simWorld *w, simPlayer *p, const simCmd *cmd ) {
 	 * x -50..+44 and y, z -36..+36 of the item's resting origin. The
 	 * rocket launcher is the marathon's post-teleporter weapon; the
 	 * envirosuit stops the splash damage but not the knockback. */
-	if ( !p->hasRL ) {
-		for ( i = 0; i < w->nRL; i++ ) {
-			if ( !simTouchesItem( p->ps.origin, w->rlOrigins[i] ) ) continue;
-			p->hasRL = qtrue;
-			/* the game gives the weapon and its ammo; PM_Weapon's change
-			 * check needs the STAT_WEAPONS bit before it will switch */
-			p->ps.stats[STAT_WEAPONS] |= ( 1 << WP_ROCKET_LAUNCHER );
-			p->ps.ammo[WP_ROCKET_LAUNCHER] = 1;   /* the map's count */
-			break;
-		}
+	/* Pickup_Weapon gives the entity's count as ammo whether or not the
+	 * runner already holds the weapon (Add_Ammo, capped at 200), and the
+	 * item is gone until it respawns, which no run waits for. Kragle's
+	 * three launchers are count 1 each, 128 units apart in one row: one
+	 * pickup was all the sim allowed, so every later fire had no ammo. */
+	for ( i = 0; i < w->nRL; i++ ) {
+		if ( p->rlMask & ( 1 << i ) ) continue;
+		if ( !simTouchesItem( p->ps.origin, w->rlOrigins[i] ) ) continue;
+		p->rlMask |= 1 << i;
+		/* PM_Weapon's change check needs the STAT_WEAPONS bit before it
+		 * will switch */
+		p->ps.stats[STAT_WEAPONS] |= ( 1 << WP_ROCKET_LAUNCHER );
+		p->ps.ammo[WP_ROCKET_LAUNCHER] = p->hasRL ? p->ps.ammo[WP_ROCKET_LAUNCHER] + 1 : 1;
+		if ( p->ps.ammo[WP_ROCKET_LAUNCHER] > 200 ) p->ps.ammo[WP_ROCKET_LAUNCHER] = 200;
+		p->hasRL = qtrue;
 	}
 	if ( w->hasEnviroSpawn && !p->hasEnviro && simTouchesItem( p->ps.origin, w->enviroOrigin ) )
 		p->hasEnviro = qtrue;
@@ -981,9 +987,10 @@ void simStep( const simWorld *w, simPlayer *p, const simCmd *cmd ) {
 				if ( p->rocketStart[ax] <= old[ax] ) old[ax] = ( float )( int )old[ax];
 				else old[ax] = ( float )( int )old[ax] + 1.0f;
 			}
-			/* G_RadiusDamage measures from r.currentOrigin, the
-			 * snapped entity origin, not the player state's */
-			for ( ax = 0; ax < 3; ax++ ) body[ax] = ( float )( int )p->ps.origin[ax];
+			/* the runner's own origin, unsnapped: the engine's push
+			 * has a y part (-4.27 ups at the kragle lip, 0.35 units
+			 * of y offset) that the snapped origin cannot produce */
+			VectorCopy( p->ps.origin, body );
 			/* the distance from the explosion to the runner's
 			 * bounding box edge, not center (G_RadiusDamage) */
 			for ( ax = 0; ax < 3; ax++ ) {
@@ -1002,6 +1009,15 @@ void simStep( const simWorld *w, simPlayer *p, const simCmd *cmd ) {
 				dir[2] += 24.0f;
 				VectorNormalize( dir );
 				VectorScale( dir, 1000.0f * knockback / 200.0f, kvel );
+				/* MEASURED, not read from the game code: three
+				 * engine-gated kragle lip shots push 1.127 times more
+				 * horizontally than id's impulse, with id's vertical
+				 * kept (scaling before the normalize leaves vz 0.18 ups
+				 * low). CPM is documented to strengthen horizontal
+				 * rocket knockback. Shots of other geometry need their
+				 * own gate. */
+				kvel[0] *= SIM_CPM_KNOCK_XY;
+				kvel[1] *= SIM_CPM_KNOCK_XY;
 				preVz = p->ps.velocity[2];
 				VectorAdd( p->ps.velocity, kvel, p->ps.velocity );
 				/* brief loss of air control, the way damage does */

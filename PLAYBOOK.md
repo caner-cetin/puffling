@@ -4,6 +4,55 @@
 what a result is, which search to choose, what is already settled, and how
 to leave a course in a state someone else can continue.
 
+## Start here
+
+Read these before any routing task. They exist because agents kept
+re-deriving the same facts and re-running the same failed searches.
+
+- `docs/cpm-physics.md`: every CPM mechanic the sim models, with numbers,
+  code locations and whether the engine has confirmed it; the techniques
+  that are not implemented.
+- `docs/maps.md`: how to read a map before searching it: teleport nets as
+  skips, walls, items and counts, the record's implied speed.
+- `docs/tools-and-traps.md`: the index conventions, the lattice's flags
+  and its heuristic trap, rulers with teleports, splicing, the gate, and the
+  claims in older notes that turned out wrong.
+- `data/<map>.md`: the current state of a routed map. Kragle's is
+  `data/kragle-funrun.md`.
+
+## Diagnose before you search
+
+A long search on a wrong premise is the most expensive mistake here. Before
+running anything longer than a minute:
+
+1. **Compare speeds, not times.** Measure your plan's distance and average
+   speed per segment from its rollout CSV. Divide the same distance by the
+   record time. If the record's speed is far above yours, the problem is
+   the movement law or a missing technique, not the route. Kragle's 65.6 s
+   plan was 74,877 units at 1,141 ups; at the record's 1,580 ups the same
+   line is 47.4 s. The cause was a hop air law that only side-strafed.
+2. **Read the map** (`docs/maps.md`): every teleport destination, every
+   net, every closed section, every item count. The biggest kragle gain
+   (13 s) was a net nobody had connected to the route.
+3. **Attack the slowest segment by average speed**, not the longest.
+4. **Run a 15-second version first.** Check the root, the heuristic line
+   ("ruler arc" or "Recast field"), the expansion rate and whether
+   `--h-speed` is above the run's speed. Profile (`sample`) if it is slow.
+5. **Splice instead of re-searching** when a teleport fixes the state.
+6. **Gate each gain** and find the first real divergence. Do not stack
+   three sim-only improvements on an engine-invalid prefix.
+7. **Write down the negative results** with numbers in `data/<map>.md`.
+   The next agent will otherwise run them again.
+
+Stop and report instead of looping when:
+
+- a search reaches its time limit twice with the same frontier;
+- a threshold is derived from a placed state rather than the real prefix
+  state (`launch` without `--prefix`);
+- a "validated" edge in a note is a graph sum, not a rollout;
+- the sim and engine disagree on a mechanic you have not looked at in the
+  code.
+
 ## What a result is
 
 A result is a plan plus the engine's own timer print. The simulator is a
@@ -108,7 +157,8 @@ The full commands are in `README.md`. This is the order and the decisions.
 |---|---|---|---|
 | `platforms` | platform graph: real pmove flights between floors, A* over landings | a new stage, or a course whose line is an air chain the ruler and nav cannot draw | under a minute |
 | `tbeam` | per-tick beam, ranked by estimated finish | a known human line, or the auto ruler for a first fast plan | tens of seconds at width 4096 |
-| `lattice` | ARA* over closed-form hops | clean routes, slam budgets, suffixes, new maps | seconds to a minute |
+| `lattice` | ARA* over closed-form hops, threaded | clean routes, slam budgets, suffixes, new maps; with `--goal-box` any partial stage | seconds to a minute |
+| `arc` | one or a few flights from a real prefix state, or a `--hop` chain | a single jump, a rocket jump, a speed build to one takeoff | seconds |
 | `stitch` | follows a demo line with per-tick control | a first plan on a demo course, not a record | seconds |
 | `hops` | hop graph, one aim per hop | a quick shape or a sanity check | seconds |
 | `dp` | per-tick window lattice | understanding a course, not routine records | minutes to hours |
@@ -136,9 +186,17 @@ These took the longest to establish. Re-measure a threshold before reusing
 it, but do not re-derive the mechanism.
 
 - **CPM air movement.** Air acceleration is 1, air control 150, the side
-  strafe clamps at 30 wishspeed and 70 accel. Ground friction is 6. The
-  ground speed cap is 320. Jump velocity is 270. Gravity is 800 (750 on
-  the 25.904 demo's server).
+  strafe clamps at 30 wishspeed and 70 accel. Ground accelerate is 15,
+  ground friction 6. The ground speed cap is 320. Jump velocity is 270.
+  Gravity is 800 (750 on the 25.904 demo's server).
+- **W+strafe gains, the side strafe turns.** At 1,000 ups the side strafe
+  adds 0.36 ups a move, W+strafe 0.82 (1.38 with haste); the side strafe
+  turns about 120 deg/s, W+strafe about 9. The hop picks per move. A
+  search that only side-strafes cannot pass about 1,300 ups on a straight.
+  Details in `docs/cpm-physics.md`.
+- **A teleport fixes the state.** Position, 400 ups along the destination
+  yaw, the view yaw. Everything after it depends only on the clock, so it
+  is an exact splice point.
 - **The acceleration boundary.** The ground and air moves add
   `accel * wishspeed * dt` per move. Steering at the clamp boundary is
   what makes a strafe turn without losing speed. At 8 ms the per-move push
@@ -188,8 +246,15 @@ it, but do not re-derive the mechanism.
 - **Trace flags.** `PUFFLING_LATTICE_TRACE=1` prints finish candidates,
   `PUFFLING_TRACE_HOPTICKS=1` prints per-hop ticks,
   `PUFFLING_TRACE_CLEAR=1` prints the headroom gate,
-  `PUFFLING_DUMP_PRESTART=1` writes `build/plans/prestart-dump.tas`, and
+  `PUFFLING_DUMP_PRESTART=1` writes `build/plans/prestart-dump.tas`,
+  `PUFFLING_TRACE_ROCKET=1` prints each rocket's muzzle, trace and push,
+  `PUFFLING_TRACE_EXPAND=1` prints the first expansions' hops, and
   `TAS_DUMP=<file>` dumps a demo's trajectory.
+- **Behavior switches.** `PUFFLING_THREADS` (lattice pool, default 8),
+  `PUFFLING_SIDE_ONLY=1` (the old side-strafe-only hop),
+  `PUFFLING_ROCKETS=1|jump` and `PUFFLING_ROCKET_PITCH` (hop rockets),
+  `PUFFLING_SKIMS=1`, `PUFFLING_WALKOFF=1`, `PUFFLING_NO_MOVERS=1`,
+  `PUFFLING_NAV_FIELD=0` (no nav field for the stitcher).
 - **The engine log** is `native.log` under the run directory; the
   per-command trace is `defrag/tas-inputs.csv` next to it.
 

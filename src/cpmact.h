@@ -14,9 +14,15 @@
  *                      velocity toward wishdir by k = 32*150*dot^2*dt,
  *                      keeps the speed, and PM_Accelerate adds at most
  *                      accel 1 * 320 * dt = 2.56 ups while below 320.
- *   diagonal           (fwd + side): accel 1, wishspeed 320, so the
- *                      same 2.56 ups push as the engine's air
- *                      acceleration: no meaningful gain at speed.
+ *   diagonal           (fwd + side): accel 1, wishspeed 320 (416 with
+ *                      haste), a 2.56 (3.33) ups push. The push is small
+ *                      but the wish speed is the full 320, so at the
+ *                      clamp boundary it gains about L(2w-L)/(2|v|) a
+ *                      move: 0.82 ups at 1,000 (1.38 with haste), against
+ *                      0.36 for the side strafe. It is the straight-line
+ *                      gainer; the side strafe is the turner. (This line
+ *                      once said the diagonal had no gain at speed, and
+ *                      the hop search side-strafed only because of it.)
  *
  * These are the numbers the planners' analytic yaw laws use. */
 #ifndef PUFFLING_CPMACT_H

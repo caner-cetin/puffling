@@ -1,5 +1,8 @@
 # kragle-funrun, CPM 8 ms: the search so far
 
+> History. The current kragle state is `data/kragle-funrun.md`. Some claims
+> here were later found wrong; see the end of `docs/tools-and-traps.md`.
+
 Map `build/data/kragle-funrun.bsp` (from `kraglecpm.pk3`), CPM, `df_promode 1`,
 8 ms, gravity 800, rules key `df19125-cpm-8ms-v1`. No demo was read.
 

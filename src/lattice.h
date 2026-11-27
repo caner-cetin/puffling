@@ -50,6 +50,11 @@ typedef struct {
 	                      * finish does, so a search to a point before the
 	                      * finish converges instead of burning its budget */
 	float goalBox[6];    /* x0 x1 y0 y1 z0 z1 */
+	qboolean goalNeedsRL; /* the goal counts only with the rocket launcher held,
+	                       * for a handover to a rocket jump */
+	int goalAmmo;         /* ...and only with this many rockets or more */
+	float goalSpeed;      /* ...and only at this horizontal speed or more: a
+	                       * goal priced by time alone hands over standing */
 	float stallSeconds;  /* stop once the best route has not improved for this
 	                      * long (0 = run to the time limit): the 77 search
 	                      * found 65,712 ms at 7 s and spent 46 s on 72 ms */

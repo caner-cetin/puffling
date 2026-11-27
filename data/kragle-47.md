@@ -1,5 +1,8 @@
 # The 47.4 route: first tool blockers
 
+> History. The current kragle state is `data/kragle-funrun.md`. Some claims
+> here were later found wrong; see the end of `docs/tools-and-traps.md`.
+
 q3df.org lists kragle-funrun's CPM record at **47.416 s**, then 48.872,
 50.088 and 50.248. The 82,528 ms route averages 1,024 ups on the prefix
 and 1,326 ups on the suffix; 47.416 is about 1,583 ups. The 82.5 route is

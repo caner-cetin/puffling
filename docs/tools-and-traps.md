@@ -1,0 +1,166 @@
+# Tools and their traps
+
+How to drive the searches without losing a day to a flag, an index or a
+heuristic. Every trap here has already cost at least one agent a session.
+
+## Indices: rows, moves and ticks
+
+Four counters, all different. Mixing them is the most common silent error.
+
+| counter | what it counts | example |
+|---|---|---|
+| plan row | one `input` line of the `.tas` (each one tick here) | a plan with 2,578 rows |
+| rollout CSV row | `rollout --csv` column 2: the state after plan row `r` (0-based) | landing at CSV row 2577 |
+| move / step | `simPlayer.steps`: plan rows executed **plus the 200 settle moves** | that landing is move 2,778 |
+| `arc --prefix-ticks N` | plan rows to replay before the arc | `--prefix-ticks 2578` |
+| `lattice --cut-tick N` | moves (`q.steps`), settle included | `--cut-tick 2778` |
+
+So: `cut-tick = CSV row + 201 = plan rows + 200`, and `prefix-ticks =
+CSV row + 1`. `arc --prefix` needs a **grounded** state at the cut; pick a
+CSV row whose z is the floor height (origin = floor + 24.125).
+
+The engine gate's `defrag/tas-inputs.csv` row `R` holds the state after
+command `R-1` next to command `R`. Compare the engine's row `R+1` with the
+sim's row `R`. A "repeated row" in the gate's summary shifts this by one
+more from that point on.
+
+## The lattice
+
+`puffling lattice` is ARA* over closed-form hops (`src/lattice.c`, the hop
+controller in `src/hop.c`). What matters:
+
+- **It rejects unknown options.** It used to ignore them; `--no-nav` was
+  silently ignored for a whole project phase, so every kragle search ran
+  on a heuristic nobody chose.
+- **The heuristic.** With a nav cache present the lattice orders states by
+  the Recast field's cost-to-go; `--no-nav` makes it use ruler arc.
+  Neither is better everywhere: on kragle's last section the field found
+  62.2 s and the ruler arc 73.3 s; on teleport chains the ruler arc with
+  `# warp` markers is the only one that sees the skip.
+- **`--h-speed V` must be above the speed the run reaches.** The heuristic
+  is distance left over `V`. With the default 1,200 and a runner at 1,600,
+  it overestimates, ARA* prunes good states and reports a poor route as
+  converged at epsilon 1.00. Use 2,000 for fast routes. Seen on kragle's
+  start: 7 expansions "converged" at 12,856 ms; with 2,000 it found 12,504.
+- **It runs to `--time` unless it converges.** A search whose ruler ends
+  before the finish can never converge. Give it a goal:
+  - `--goal-box x0 x1 y0 y1 z0 z1`: a grounded landing in the box ends a
+    route like the finish does;
+  - `--goal-rl`, `--goal-ammo N`: only with the launcher, or N rockets;
+  - `--goal-speed V`: only at V ups or more. A goal priced by time alone
+    hands over standing still (seen: 200 ups at a launcher pickup);
+  - `--stall S`: stop once the best has not improved for S seconds. The
+    77 search found 65,712 ms at 7 s and spent 46 s gaining 72 ms.
+- **`--max-cross U`** drops states farther than U from the ruler. Without
+  it a runner that fell into a reset net projects onto the clamped end of
+  some far segment and becomes "the frontier" (seen: 89 into t6, t3, the
+  pit, all scored as full progress).
+- **Threads.** Each expansion's hop chains roll on the shared pool
+  (`PUFFLING_THREADS`, default 8, at most 8) and merge in a fixed order:
+  identical plans at any thread count. About 10x the old serial speed.
+- **The state key** (`src/latticekey.c`) buckets arc, cross-track, speed,
+  heading, vz, grounded, haste, timer, water, the launcher and up to three
+  rockets. Anything that changes what a state can do later must be in the
+  key, or a cheaper state without it wins the bucket (the launcher was
+  missing, so searches that needed the rocket never kept one).
+- **Fan width.** `--headings 31 --heading-range 150` explores widely. A
+  narrow fan (`--headings 1..5 --heading-range 10`) follows the ruler
+  closely and threads small targets such as item pickups that the wide fan
+  steers around. Try both when a goal needs a precise path.
+- **Searches are chaotic.** A handover a few units different changed a
+  24 s section by 2-3 s. When one handover's search stalls, try three.
+- **Plans are written with round-trip floats.** The old 4-decimal yaw
+  could cross a 16-bit view angle, so a plan replayed a different run than
+  the search found. If a rollout does not reach where the search said, check
+  the writer first.
+
+## Rulers
+
+A ruler is the polyline the hops aim along and the arc the search counts.
+
+- **Format.** `x y z clear [air]` per line; `# nav ruler` marks a nav
+  ruler (it loads the field for the stitcher; the lattice skips it).
+- **The finish extension.** The loader appends a segment from the last
+  point to the finish trigger. Across a big map that chord passes near
+  unrelated floors and scores them as progress. End a partial ruler with
+  `# end`.
+- **Teleports.** Put `# warp` before the destination point. The chord into
+  it then has no arc and no projection, and points past it only count
+  within 600 units (`STITCH_WARP_REACH`). Without it, a runner beside the
+  chord scores the far section as progress (kragle's 78 north bar, 3,000
+  units from 89).
+- **Rulers from a plan.** Sampling an engine-gated plan's CSV every 25-40
+  rows gives a ruler that the next search can beat. Add waypoints through
+  items the route must take.
+
+## arc and launch
+
+- `arc --prefix P --prefix-ticks N --yaw Y --policies --box ...` sweeps
+  jump timings from a real state and reports landings in a box. The box is
+  a **grounded landing** box; a teleport landing counts.
+- `arc --hop --strafe`: re-jump on every landing with the W+strafe gainer
+  toward the yaw. The tool for a straight speed build to a takeoff (the
+  kragle hall's 1,100-ups jump into the t7 net).
+- `arc --fire 0 --jump1 0` with `--prefix-weapon 5 --prefix-weapon-from T`
+  is the rocket jump from a grounded cut.
+- `launch` places a runner at a speed instead of replaying a prefix. Its
+  sweep stops after 160 moves, too short for a teleport and its landing.
+  A placed speed is not a reachable state: "44 to 60 at 1,500 ups" was
+  recorded as validated while the real state carried 1,297.
+
+## Splicing at teleports
+
+A teleport fixes the state, so the rows after it can be moved onto any
+prefix that reaches the same net:
+
+1. Find the teleport row in both plans' rollout CSVs (the position jumps).
+2. New plan = the new prefix's rows `0..T_new` plus the old plan's rows
+   from `T_old + 1`.
+3. Roll it out and compare every row after the teleport with the old plan
+   shifted by `T_old - T_new`. They must be identical. Movers are the only
+   thing that can break it (the shift changes their phase).
+
+On kragle, both splices (t7 into section 4 and the rocket) compared
+identical over 2,000+ rows.
+
+## The engine gate
+
+```
+PUFFLING_RENDERER=opengl ./build/release/puffling gate --map build/data/<map>.bsp \
+  --map-name <map> --gravity 800 --plan <plan> \
+  --client build/odfe/quake3e.aarch64.app/Contents/MacOS/quake3e.aarch64 \
+  --movement-data gamedata/movement --work build/gate-<name> --quick --tolerance 0.02
+```
+
+- Use OpenGL; the Vulkan client fails on this host with "Couldn't get a
+  visual".
+- The summary counts matched and divergent rows. Divergences can be local:
+  list the divergent rows as ranges and look at the first one after any
+  known sub-tolerance row (a 0.05-ups vz at a rocket row is followed by
+  identical rows).
+- The engine log is `native.log`; the per-command trace is
+  `defrag/tas-inputs.csv`; the summary is `result.json`.
+- A plan that diverges is engine-invalid from that row on, however close
+  the numbers look. The engine snaps velocity to integers each frame, so a
+  0.06-ups difference across a .5 boundary becomes a whole ups.
+
+## Cost and profiling
+
+- Measure before optimizing: on macOS, `sample <pid> 8 -file out.txt`
+  during a run and read the "Sort by top of stack" list. The lattice was
+  70% overhead (ruler scans, point contents, getenv) before this was done.
+- The first nav or platform build for a parameter set is a minute and
+  several GB. They are cached; a cache miss on every run is a bug.
+- Never start a long search without a 15-second version of the same command
+  first: it shows the root, the heuristic line and the expansion rate.
+
+## Claims in older notes that were wrong
+
+- "82 to 89 in 760 ms, validated": a sum of swept graph flights, never a
+  rollout.
+- "44 to 60 validated at 944 ms": only from a placed 1,500-ups state.
+- "The diagonal (W+strafe) has no meaningful gain at speed": wrong; it is
+  the straight-line gainer (`src/cpmact.h` said so until this was fixed).
+- "--no-nav" in older commands did nothing before the option existed.
+- Lattice frontiers from rulers without `# end` or `--max-cross` may be a
+  fall projected onto a far segment.

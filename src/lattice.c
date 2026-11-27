@@ -336,6 +336,10 @@ static int latticeStalled( const latticeCfg *cfg, int64_t best, long long *seen,
 static int latticeAtGoal( const latticeCfg *cfg, const simPlayer *p ) {
 	const float *b = cfg->goalBox;
 	return cfg->hasGoal && !p->dead && simGrounded( &p->ps )
+		&& ( !cfg->goalNeedsRL || p->hasRL )
+		&& ( cfg->goalAmmo <= 0 || ( p->hasRL && p->ps.ammo[WP_ROCKET_LAUNCHER] >= cfg->goalAmmo ) )
+		&& ( cfg->goalSpeed <= 0.0f || p->ps.velocity[0] * p->ps.velocity[0]
+			+ p->ps.velocity[1] * p->ps.velocity[1] >= cfg->goalSpeed * cfg->goalSpeed )
 		&& p->ps.origin[0] >= b[0] && p->ps.origin[0] <= b[1]
 		&& p->ps.origin[1] >= b[2] && p->ps.origin[1] <= b[3]
 		&& p->ps.origin[2] >= b[4] && p->ps.origin[2] <= b[5];

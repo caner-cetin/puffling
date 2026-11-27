@@ -12,6 +12,7 @@
  * are used, so maps without demos work. */
 #include "search.h"
 #include "stitch.h"
+#include "cpmact.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -152,6 +153,10 @@ typedef struct {
 	int hasSideHold, hasSideLatch;
 	float yawCap;
 	int traceSkim, traceClear, traceWalkoff, traceHops;  /* traceHops 2: every tick */
+	int sideOnly;   /* PUFFLING_SIDE_ONLY: the old pure side-strafe air law */
+	int rocketMode; /* PUFFLING_ROCKETS: 1 fire while descending, "jump" fire
+	                 * on each takeoff, aimed behind the runner */
+	float rocketPitch; /* PUFFLING_ROCKET_PITCH: the takeoff shot's pitch (70) */
 } hopEnvFlags;
 static hopEnvFlags hopEnv;
 static pthread_once_t hopEnvOnce = PTHREAD_ONCE_INIT;
@@ -164,11 +169,14 @@ static void hopEnvRead( void ) {
 	if ( ( v = getenv( "PUFFLING_YAW_HOLD" ) ) ) hopEnv.yawHold = atoi( v );
 	hopEnv.squash = getenv( "PUFFLING_SQUASH" ) != NULL;
 	hopEnv.rockets = getenv( "PUFFLING_ROCKETS" ) != NULL;
+	if ( ( v = getenv( "PUFFLING_ROCKETS" ) ) ) hopEnv.rocketMode = strcmp( v, "jump" ) ? 1 : 2;
+	hopEnv.rocketPitch = ( v = getenv( "PUFFLING_ROCKET_PITCH" ) ) ? ( float )atof( v ) : 70.0f;
 	hopEnv.walkoff = getenv( "PUFFLING_WALKOFF" ) != NULL;
 	hopEnv.traceSkim = getenv( "PUFFLING_TRACE_SKIM" ) != NULL;
 	hopEnv.traceClear = getenv( "PUFFLING_TRACE_CLEAR" ) != NULL;
 	hopEnv.traceWalkoff = getenv( "PUFFLING_TRACE_WALKOFF" ) != NULL;
 	if ( ( v = getenv( "PUFFLING_TRACE_HOPTICKS" ) ) ) hopEnv.traceHops = v[0] == '2' ? 2 : 1;
+	hopEnv.sideOnly = getenv( "PUFFLING_SIDE_ONLY" ) != NULL;
 }
 
 /* read the switches and, with the walk-off on, scan the overbounce bands
@@ -311,7 +319,7 @@ int hopGraphRollMode( const simWorld *w, const refPoint *refs, const float *arc,
 		 * boosts — the marathon's 3176-unit water crossing needs
 		 * sustained fire, the classic rocket-running technique. */
 		if ( rocketOn ) cmd.weapon = WP_ROCKET_LAUNCHER;
-		if ( rocketOn && !p->rocketInFlight
+		if ( rocketOn && hopEnv.rocketMode == 1 && !p->rocketInFlight
 			&& !simGrounded( ps ) && ps->velocity[2] < 0
 			&& ( t - lastFireTick ) >= 100 ) {
 			cmd.attack = 1;
@@ -406,10 +414,30 @@ int hopGraphRollMode( const simWorld *w, const refPoint *refs, const float *arc,
 		if ( sideForce ) side = ( float )sideForce;
 		cmd.forward = 127;
 		cmd.right = (int)(-side * 127);
-		/* the pure side strafe is CPM's accelerating air move; its
-		 * analytic yaw is the velocity heading */
+		/* the pure side strafe turns: its 70 accel pushes 16.8 ups a
+		 * move across the velocity, about 120 deg/s at 1,000 ups. It
+		 * barely gains: its wish speed is 30, so above a few hundred ups
+		 * it adds 0.36 ups a move at 1,000. The W+strafe diagonal keeps
+		 * accel 1 at the full wish speed and adds 1.4 a move there with
+		 * haste. Using only the side strafe held every kragle search near
+		 * 1,000-1,300 ups (34 ups/s gained on the 78 hall against 140 for
+		 * the diagonal). In the air, take whichever leaves more velocity
+		 * along the aim: the side strafe in a turn, the diagonal on a
+		 * straight. */
 		searchAirKeys( ( int )side, &cmd.forward, &cmd.right );
 		cmd.yaw = searchAnalyticYaw( ps, ( int )side, heading );
+		if ( !simGrounded( ps ) && !hopEnv.sideOnly && spd > 1.0f ) {
+			float hr = heading * ( float )M_PI / 180.0f, hx = cosf( hr ), hy = sinf( hr );
+			float sx, sy, dx, dy;
+			float dyaw = cpmActDiagonalYaw( ps, ( int )side, 0, heading );
+			cpmActStrafeVelocity( ps, ( int )side, cmd.yaw, &sx, &sy );
+			cpmActDiagonalVelocity( ps, ( int )side, 0, dyaw, &dx, &dy );
+			if ( dx * hx + dy * hy > sx * hx + sy * hy ) {
+				cmd.forward = 127;
+				cmd.right = (int)(-side * 127);
+				cmd.yaw = dyaw;
+			}
+		}
 		if ( yawHold > 0 ) {
 			if ( !heldValid || ( t % yawHold ) == 0 ) {
 				float d = cmd.yaw - vhd;
@@ -485,6 +513,21 @@ int hopGraphRollMode( const simWorld *w, const refPoint *refs, const float *arc,
 				else
 					cmd.up = hopAirPress( w, ps, jumpMode ) ? 127 : 0;
 			}
+		}
+		/* the descent shot's pitch: the steering above resets it to 0,
+		 * which fired the old descent mode straight ahead */
+		if ( cmd.attack ) cmd.pitch = 89.0f;
+		/* the takeoff shot: fired on the jump tick, behind and below,
+		 * so the blast sits just behind the feet. The push is the jump's
+		 * own direction plus up: a rocket jump along the route rather
+		 * than the straight-up boost of a shot at the feet. One per
+		 * rocket the runner carries. */
+		if ( rocketOn && hopEnv.rocketMode == 2 && simGrounded( ps ) && cmd.up
+			&& !p->rocketInFlight && ps->weapon == WP_ROCKET_LAUNCHER
+			&& ps->ammo[WP_ROCKET_LAUNCHER] > 0 && ps->weaponstate == WEAPON_READY ) {
+			cmd.attack = 1;
+			cmd.pitch = hopEnv.rocketPitch;
+			cmd.yaw = vhd + 180.0f;
 		}
 		simStep( w, p, &cmd );
 		{

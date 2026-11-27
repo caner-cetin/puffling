@@ -36,5 +36,14 @@ uint64_t latticeStateKey( float s, float cross, const simPlayer *p, float bucket
 	k |= simJumpActive( &p->ps ) ? 8u : 0u;
 	k |= ( uint64_t )( p->waterlevel & 3 ) << 4;
 	k |= ( p->ps.pm_flags & PMF_TIME_WATERJUMP ) ? 64u : 0u;
+	/* the launcher is a different state: without this bit a runner that
+	 * skipped the pickup shared its bucket and, being earlier, won it,
+	 * so a kragle search that needed the rocket jump never kept one */
+	k |= p->hasRL ? 128u : 0u;
+	/* and so is a rocket left to fire: up to three in bits 8-9 */
+	{
+		int ammo = p->hasRL ? p->ps.ammo[WP_ROCKET_LAUNCHER] : 0;
+		k |= ( uint64_t )( ammo > 3 ? 3 : ammo < 0 ? 0 : ammo ) << 8;
+	}
 	return k;
 }
