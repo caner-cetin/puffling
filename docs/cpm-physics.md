@@ -68,7 +68,14 @@ keeps a straight line while gaining.
 - **Ramps and trimps.** Landing on or running up a slope clips the velocity
   onto the plane; a jump there keeps the clipped vz. `hopGraphRoll` rides an
   up-slope instead of jumping when the walk move's redirect predicts more vz
-  than 270 (`searchSlopeRedirect`).
+  than 270 (`searchSlopeRedirect`). That comparison is the VQ3 jump: in CPM
+  the 270 (and the 100 double) adds to the clipped vz, and the ride pays
+  ground friction, about 65 ups a move at 1,600 ups. `PUFFLING_RAMP_JUMP=1`
+  jumps on the first grounded move of an up-slope instead. On
+  bull-highway's right-lane ramp the ride left at 1,273 ups; the jump is
+  the record's ramp double, vz about 875 at 1,700 ups, and took the
+  engine-verified run from 21.328 s to 18.856 s. Off by default, so older
+  plans and searches stay byte-identical.
 - **Circle jump.** On the ground the 15 accelerate at 320 wish speed builds
   about 490 ups before the first jump. The lattice's prestart windup finds
   it.

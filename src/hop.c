@@ -125,14 +125,6 @@ static int hopHeadroomFits( const simWorld *w, const playerState_t *ps ) {
 	return tr.fraction >= 1.0f || 52.0f * tr.fraction >= 46.0f;
 }
 
-/* Whether the air branch below will pre-press the jump key this command. */
-static int hopAirPress( const simWorld *w, const playerState_t *ps, int jumpMode ) {
-	vec3_t n;
-	if ( ps->velocity[2] >= 0.0f || jumpMode == 2 ) return 0;
-	if ( !searchLandingPlane( w, ps, 3, n ) ) return 0;
-	return jumpMode == 1 || searchSlopeRedirect( ps, n ) <= 270.0f;
-}
-
 typedef struct {
 	simPlayer state;
 	int parent;               /* index into the previous hop layer */
@@ -157,6 +149,8 @@ typedef struct {
 	int rocketMode; /* PUFFLING_ROCKETS: 1 fire while descending, "jump" fire
 	                 * on each takeoff, aimed behind the runner */
 	float rocketPitch; /* PUFFLING_ROCKET_PITCH: the takeoff shot's pitch (70) */
+	int rampJump;   /* PUFFLING_RAMP_JUMP: jump on an up-slope instead of
+	                 * riding it (CPM's jump adds to the redirect) */
 } hopEnvFlags;
 static hopEnvFlags hopEnv;
 static pthread_once_t hopEnvOnce = PTHREAD_ONCE_INIT;
@@ -177,6 +171,19 @@ static void hopEnvRead( void ) {
 	hopEnv.traceWalkoff = getenv( "PUFFLING_TRACE_WALKOFF" ) != NULL;
 	if ( ( v = getenv( "PUFFLING_TRACE_HOPTICKS" ) ) ) hopEnv.traceHops = v[0] == '2' ? 2 : 1;
 	hopEnv.sideOnly = getenv( "PUFFLING_SIDE_ONLY" ) != NULL;
+	hopEnv.rampJump = getenv( "PUFFLING_RAMP_JUMP" ) != NULL;
+}
+
+/* Whether the air branch below will pre-press the jump key this command. */
+static int hopAirPress( const simWorld *w, const playerState_t *ps, int jumpMode ) {
+	vec3_t n;
+	if ( ps->velocity[2] >= 0.0f || jumpMode == 2 ) return 0;
+	if ( !searchLandingPlane( w, ps, 3, n ) ) return 0;
+	/* the ride rule compares the slope's redirect with a fixed 270, the
+	 * VQ3 jump. CPM adds the 270 (and the 100 double) to a rising vz,
+	 * so on a CPM up-slope the jump keeps the redirect and skips the
+	 * ride's friction ticks: the 18.544 bull-highway ramp double */
+	return jumpMode == 1 || hopEnv.rampJump || searchSlopeRedirect( ps, n ) <= 270.0f;
 }
 
 /* read the switches and, with the walk-off on, scan the overbounce bands
@@ -489,7 +496,7 @@ int hopGraphRollMode( const simWorld *w, const refPoint *refs, const float *arc,
 						}
 						if ( cmd.up ) {
 							vec3_t n;
-							if ( searchGroundPlane( w, ps, n )
+							if ( !hopEnv.rampJump && searchGroundPlane( w, ps, n )
 								&& searchSlopeRedirect( ps, n ) > 270.0f )
 								cmd.up = 0;
 						}

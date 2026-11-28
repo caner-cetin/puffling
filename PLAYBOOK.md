@@ -256,7 +256,8 @@ it, but do not re-derive the mechanism.
 - **Behavior switches.** `PUFFLING_THREADS` (lattice pool, default 8),
   `PUFFLING_SIDE_ONLY=1` (the old side-strafe-only hop),
   `PUFFLING_ROCKETS=1|jump` and `PUFFLING_ROCKET_PITCH` (hop rockets),
-  `PUFFLING_SKIMS=1`, `PUFFLING_WALKOFF=1`, `PUFFLING_NO_MOVERS=1`,
+  `PUFFLING_SKIMS=1`, `PUFFLING_WALKOFF=1`, `PUFFLING_RAMP_JUMP=1` (jump
+  on an up-slope instead of riding it), `PUFFLING_NO_MOVERS=1`,
   `PUFFLING_NAV_FIELD=0` (no nav field for the stitcher).
 - **The engine log** is `native.log` under the run directory; the
   per-command trace is `defrag/tas-inputs.csv` next to it.
