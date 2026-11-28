@@ -10,6 +10,7 @@
 #include <math.h>
 #include <stdint.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <sys/stat.h>
 
 #define TB_MAX_ACTIONS 64
@@ -30,25 +31,59 @@ typedef struct {
 	float s;
 } tbKid;
 
+/* Parents are claimed this many at a time. A parent costs tens of moves,
+ * so the shared counter is touched rarely, and the efficiency cores take
+ * fewer parents instead of holding up the tick with an equal share. */
+#define TB_CLAIM 4
+
+/* The workers live for the whole run. Each parent's kids go to its own
+ * slot, kids[i * TB_MAX_ACTIONS], so the merge reads them in parent
+ * order whichever thread made them. */
+typedef struct tbPool tbPool;
 typedef struct {
+	tbPool *pool;
+	int tid;
+} tbThreadArg;
+struct tbPool {
 	const tbeamCfg *cfg;
 	const simPlayer *cur;
-	int from, to, tid;
+	int curCount;
 	tbKid *kids;
-	int count;
-} tbJob;
+	int *kidCount;
+	/* per kid slot, written by the worker so the serial merge reads
+	 * these small arrays instead of every kid's whole state */
+	uint8_t *kidClass;
+	uint64_t *kidRank;
+	atomic_int next;
+	int gen, busy, quit, workers;
+	pthread_t tid[TB_MAX_THREADS];
+	tbThreadArg args[TB_MAX_THREADS];
+	pthread_mutex_t mu;
+	pthread_cond_t go, fin;
+};
+
+/* A kid's rank: its value's bits in an order an unsigned compare keeps,
+ * and its slot, which breaks ties the way the old index compare did */
+typedef struct {
+	uint64_t key;
+	int idx;
+} tbRank;
 
 /* The CPM action set below covers the strafe offsets from the gain-optimal
  * yaw. */
 
+static qboolean tbLandsInHurt( const simWorld *w, const playerState_t *ps );
+
 static double tbValue( const tbeamCfg *cfg, const simPlayer *p, float *sOut ) {
 	const playerState_t *ps = &p->ps;
-	float cross, s, d = -1.0f, c;
+	float cross, crossNow, s, d = -1.0f, c;
 	double v, k = (double)(cfg->k), rem, timer;
 	int seg = 0;
 	s = stitchProjectLine( cfg->refs, cfg->arc, cfg->refCount, &seg, ps->origin, &cross );
+	crossNow = cross;
 	*sOut = s;
 	if ( p->dead ) return 1e18;
+	if ( cfg->rejectHurt && p->started && tbLandsInHurt( cfg->w, &p->ps ) ) return 1e18;
 	if ( cfg->nav ) {
 		c = navCostToGo( ( const navGraph * )cfg->nav, p->started ? 1 : 0, ps->origin );
 		if ( c >= 0.0f ) d = p->started ? c : c + cfg->leg1Start;
@@ -67,46 +102,64 @@ static double tbValue( const tbeamCfg *cfg, const simPlayer *p, float *sOut ) {
 		 * at a wall keep only the speed the clip leaves. Distance to go
 		 * from the current spot alone cannot tell a state aimed down
 		 * the corridor from one aimed at its end wall */
-		/* the box flies straight in a few sub-steps and slides along
-		 * any wall the way PM_SlideMove does: inside the skim window
-		 * (pm_time after a landing faster than 200 ups down) the wall
-		 * blocks the box but the velocity survives, so a skim along a
-		 * wall that ends in time comes out at full speed; after it, the
-		 * wall takes the normal component */
+		/* the box flies straight and slides along any wall the way
+		 * PM_SlideMove does: inside the skim window (pm_time after a
+		 * landing faster than 200 ups down) the wall blocks the box but
+		 * the velocity survives, so a skim along a wall that ends in
+		 * time comes out at full speed; after it, the wall takes the
+		 * normal component. The flight between contacts is one trace:
+		 * the velocity is constant there, so fixed sub-steps only
+		 * repeated the same line (they were half the beam's time).
+		 * aheadSteps caps the traces per state. */
 		static const vec3_t mins = { -15, -15, -24 }, maxs = { 15, 15, 32 };
 		int n = cfg->aheadSteps > 0 ? cfg->aheadSteps : 6, i2;
-		double dt = (double)(cfg->aheadSeconds / (float)(n)), elapsed = 0.0, dEnd = -1.0;
+		double left = (double)(cfg->aheadSeconds), elapsed = 0.0, dEnd = -1.0;
 		double skim = ( ( ps->pm_flags & PMF_TIME_LAND ) && ps->pm_time > 0 ) ? ps->pm_time / 1000.0 : 0.0;
 		double vx = (double)(ps->velocity[0]), vy = (double)(ps->velocity[1]);
 		vec3_t pos;
+		if ( skim > 0.0 ) {
+			/* the window closes on a sub-step boundary, as when the flight
+			 * was flown in n fixed sub-steps; the beam was tuned with that
+			 * slack and lost ticks without it */
+			double dt = left / (double)( n );
+			skim = ceil( skim / dt - 1e-9 ) * dt;
+		}
 		VectorCopy( ps->origin, pos );
 		pos[2] += 2.0f;
-		for ( i2 = 0; i2 < n; i2++ ) {
+		for ( i2 = 0; i2 < n && left > 1e-4; i2++ ) {
 			trace_t tr;
 			vec3_t b;
-			VectorSet( b, (double)pos[0] + vx * dt, (double)pos[1] + vy * dt, pos[2] );
+			double nx, ny, vn, used;
+			VectorSet( b, (double)pos[0] + vx * left, (double)pos[1] + vy * left, pos[2] );
 			simTraceBox( &tr, pos, b, mins, maxs, MASK_PLAYERSOLID );
 			if ( tr.startsolid ) break;
 			VectorCopy( tr.endpos, pos );
-			if ( tr.fraction < 1.0f && fabsf( tr.plane.normal[2] ) < 0.7f ) {
-				double mx = vx * dt * ( 1.0 - (double)(tr.fraction) ), my = vy * dt * ( 1.0 - (double)(tr.fraction) );
-				double mn = mx * (double)(tr.plane.normal[0]) + my * (double)(tr.plane.normal[1]);
+			if ( tr.fraction >= 1.0f ) break;
+			/* a step or a slope edge stops the box, as the sub-steps did */
+			if ( fabsf( tr.plane.normal[2] ) >= 0.7f ) break;
+			used = left * (double)(tr.fraction);
+			elapsed += used;
+			left -= used;
+			nx = (double)(tr.plane.normal[0]);
+			ny = (double)(tr.plane.normal[1]);
+			vn = vx * nx + vy * ny;
+			if ( elapsed < skim ) {
+				/* in the window: slide along the wall until it closes,
+				 * then meet the wall again with the velocity intact */
+				double ts = skim - elapsed < left ? skim - elapsed : left;
 				trace_t t2;
 				vec3_t c2;
-				mx -= mn * (double)(tr.plane.normal[0]);
-				my -= mn * (double)(tr.plane.normal[1]);
-				VectorSet( c2, pos[0] + ( float )mx, pos[1] + ( float )my, pos[2] );
+				VectorSet( c2, pos[0] + ( float )( ( vx - vn * nx ) * ts ), pos[1] + ( float )( ( vy - vn * ny ) * ts ), pos[2] );
 				simTraceBox( &t2, pos, c2, mins, maxs, MASK_PLAYERSOLID );
 				if ( !t2.startsolid ) VectorCopy( t2.endpos, pos );
-				if ( elapsed >= skim ) {
-					double vn = vx * (double)(tr.plane.normal[0]) + vy * (double)(tr.plane.normal[1]);
-					if ( vn < 0.0 ) {
-						vx -= vn * (double)(tr.plane.normal[0]);
-						vy -= vn * (double)(tr.plane.normal[1]);
-					}
-				}
+				elapsed += ts;
+				left -= ts;
+			} else if ( vn < 0.0 ) {
+				vx -= vn * nx;
+				vy -= vn * ny;
+			} else {
+				break;
 			}
-			elapsed += dt;
 		}
 		if ( cfg->nav ) {
 			float e[3] = { pos[0], pos[1], pos[2] - 2.0f };
@@ -143,7 +196,11 @@ static double tbValue( const tbeamCfg *cfg, const simPlayer *p, float *sOut ) {
 		}
 		if ( v < 320.0 ) v = 320.0;
 		rem = ( pow( 1.5 * k * dEnd + v * v * v, 2.0 / 3.0 ) - v * v ) / k;
-		return timer + (double)(cfg->aheadSeconds) + rem;
+		/* a state far off the ruler is a state the next corner will
+		 * have to come back from; the distance field alone does not
+		 * price the pit edge on a narrow highway */
+		return timer + (double)(cfg->aheadSeconds) + rem
+			+ ( p->started ? (double)(cfg->crossWeight) * (double)fmaxf( 0.0f, fabsf( crossNow ) - cfg->crossDeadzone ) : 0.0 );
 	}
 	if ( cfg->lookSeconds > 0.0f && v > 1.0 ) {
 		/* a wall ahead costs its normal component when the box meets
@@ -175,7 +232,38 @@ static double tbValue( const tbeamCfg *cfg, const simPlayer *p, float *sOut ) {
 	}
 	if ( v < 320.0 ) v = 320.0;
 	rem = ( pow( 1.5 * k * (double)(d) + v * v * v, 2.0 / 3.0 ) - v * v ) / k;
-	return timer + rem;
+	return timer + rem
+		+ ( p->started ? (double)(cfg->crossWeight) * (double)fmaxf( 0.0f, fabsf( crossNow ) - cfg->crossDeadzone ) : 0.0 );
+}
+
+/* True if a falling state's ballistic landing is inside a trigger_hurt
+ * volume. The beam's ahead trace is horizontal, so it cannot see the pit
+ * floor; this is the vertical version. The big drop's landing is on a
+ * floor outside every hurt box and survives. */
+static qboolean tbLandsInHurt( const simWorld *w, const playerState_t *ps ) {
+	static const vec3_t mins = { -15, -15, -24 }, maxs = { 15, 15, 32 };
+	vec3_t end, start;
+	trace_t tr;
+	float t = 240.0f * 0.008f;
+	int i, h, b;
+	if ( ps->velocity[2] > -100.0f ) return qfalse;
+	VectorCopy( ps->origin, start );
+	for ( i = 0; i < 3; i++ )
+		end[i] = start[i] + ps->velocity[i] * t;
+	end[2] -= 400.0f * t * t + 0.25f;
+	simTraceBox( &tr, start, end, mins, maxs, MASK_PLAYERSOLID );
+	if ( tr.fraction >= 1.0f || tr.plane.normal[2] < 0.7f ) return qfalse;
+	for ( h = 0; h < w->nHurts; h++ ) {
+		const simHurt *hurt = &w->hurts[h];
+		for ( b = 0; b < hurt->boxCount; b++ ) {
+			const vec3_t *bmin = &hurt->boxMins[b], *bmax = &hurt->boxMaxs[b];
+			if ( tr.endpos[0] + maxs[0] < ( *bmin )[0] || tr.endpos[0] + mins[0] > ( *bmax )[0] ) continue;
+			if ( tr.endpos[1] + maxs[1] < ( *bmin )[1] || tr.endpos[1] + mins[1] > ( *bmax )[1] ) continue;
+			if ( tr.endpos[2] + maxs[2] < ( *bmin )[2] || tr.endpos[2] + mins[2] > ( *bmax )[2] ) continue;
+			return qtrue;
+		}
+	}
+	return qfalse;
 }
 
 static uint64_t tbKey( const simPlayer *p ) {
@@ -297,44 +385,162 @@ static int tbActions( const tbeamCfg *cfg, const simPlayer *p, tbLink *out ) {
 	return n;
 }
 
-static void *tbWorker( void *arg ) {
-	tbJob *job = ( tbJob * )arg;
-	int i, a;
-	extern _Thread_local int cmStamp;
-	if ( job->tid > 0 ) cmStamp = ( int )( ( job->tid + 1 ) << 28 );
-	job->count = 0;
-	for ( i = job->from; i < job->to; i++ ) {
-		tbLink acts[TB_MAX_ACTIONS];
-		int n = tbActions( job->cfg, &job->cur[i], acts );
-		for ( a = 0; a < n; a++ ) {
-			tbKid *kid = &job->kids[job->count++];
-			simCmd cmd;
-			memset( &cmd, 0, sizeof( cmd ) );
-			cmd.forward = acts[a].forward;
-			cmd.right = acts[a].right;
-			cmd.up = acts[a].up;
-			cmd.yaw = acts[a].yaw;
-			kid->state = job->cur[i];
-			simSnapFragile = 0;
-			simStep( job->cfg->w, &kid->state, &cmd );
-			if ( simSnapFragile ) kid->state.dead = qtrue;
-			kid->parent = i;
-			kid->link = acts[a];
-			kid->link.parent = i;
-			kid->value = tbValue( job->cfg, &kid->state, &kid->s );
-			kid->key = tbKey( &kid->state );
+enum { TB_DEAD, TB_FINISHED, TB_END_ARC, TB_LIVE };
+
+static uint64_t tbRankBits( double v ) {
+	uint64_t u;
+	if ( v == 0.0 ) v = 0.0; /* -0 ranks with +0, as the double compare had it */
+	memcpy( &u, &v, sizeof( u ) );
+	return ( u >> 63 ) ? ~u : u | 0x8000000000000000ull;
+}
+
+static uint8_t tbClassOf( const tbeamCfg *cfg, const tbKid *kid ) {
+	if ( kid->state.dead ) return TB_DEAD;
+	if ( kid->state.finished ) return TB_FINISHED;
+	if ( cfg->endArc > 0.0f && kid->state.started && kid->s >= cfg->endArc ) return TB_END_ARC;
+	return TB_LIVE;
+}
+
+static int tbExpandParent( const tbeamCfg *cfg, const simPlayer *parent, int i, tbKid *out,
+	uint8_t *cls, uint64_t *rank ) {
+	tbLink acts[TB_MAX_ACTIONS];
+	int n = tbActions( cfg, parent, acts ), a;
+	for ( a = 0; a < n; a++ ) {
+		tbKid *kid = &out[a];
+		simCmd cmd;
+		memset( &cmd, 0, sizeof( cmd ) );
+		cmd.forward = acts[a].forward;
+		cmd.right = acts[a].right;
+		cmd.up = acts[a].up;
+		cmd.yaw = acts[a].yaw;
+		kid->state = *parent;
+		simSnapFragile = 0;
+		simStep( cfg->w, &kid->state, &cmd );
+		if ( simSnapFragile ) kid->state.dead = qtrue;
+		kid->parent = i;
+		kid->link = acts[a];
+		kid->link.parent = i;
+		kid->value = tbValue( cfg, &kid->state, &kid->s );
+		kid->key = tbKey( &kid->state );
+		cls[a] = tbClassOf( cfg, kid );
+		rank[a] = tbRankBits( kid->value );
+	}
+	return n;
+}
+
+static void tbDrain( tbPool *p ) {
+	for ( ;; ) {
+		int i = atomic_fetch_add_explicit( &p->next, TB_CLAIM, memory_order_relaxed ), e;
+		if ( i >= p->curCount ) return;
+		e = i + TB_CLAIM < p->curCount ? i + TB_CLAIM : p->curCount;
+		for ( ; i < e; i++ ) {
+			size_t o = ( size_t )i * TB_MAX_ACTIONS;
+			p->kidCount[i] = tbExpandParent( p->cfg, &p->cur[i], i, p->kids + o, p->kidClass + o, p->kidRank + o );
 		}
 	}
+}
+
+static void *tbPoolThread( void *arg ) {
+	tbThreadArg *a = ( tbThreadArg * )arg;
+	tbPool *p = a->pool;
+	int seen = 0;
+	extern _Thread_local int cmStamp;
+	cmStamp = ( int )( ( a->tid + 1 ) << 28 );
+	pthread_mutex_lock( &p->mu );
+	for ( ;; ) {
+		while ( p->gen == seen && !p->quit ) pthread_cond_wait( &p->go, &p->mu );
+		if ( p->quit ) break;
+		seen = p->gen;
+		pthread_mutex_unlock( &p->mu );
+		tbDrain( p );
+		pthread_mutex_lock( &p->mu );
+		if ( --p->busy == 0 ) pthread_cond_signal( &p->fin );
+	}
+	pthread_mutex_unlock( &p->mu );
 	return NULL;
 }
 
-static const tbKid *tbSortBase;
-static int tbCmp( const void *a, const void *b ) {
-	int ia = *( const int * )a, ib = *( const int * )b;
-	double va = tbSortBase[ia].value, vb = tbSortBase[ib].value;
-	if ( va < vb ) return -1;
-	if ( va > vb ) return 1;
-	return ia - ib;
+static void tbPoolStart( tbPool *p, const tbeamCfg *cfg, tbKid *kids, int *kidCount,
+	uint8_t *kidClass, uint64_t *kidRank, int threads ) {
+	int j;
+	memset( p, 0, sizeof( *p ) );
+	p->cfg = cfg;
+	p->kids = kids;
+	p->kidCount = kidCount;
+	p->kidClass = kidClass;
+	p->kidRank = kidRank;
+	atomic_init( &p->next, 0 );
+	pthread_mutex_init( &p->mu, NULL );
+	pthread_cond_init( &p->go, NULL );
+	pthread_cond_init( &p->fin, NULL );
+	/* the calling thread is worker 0 */
+	for ( j = 1; j < threads; j++ ) {
+		tbThreadArg *a = &p->args[p->workers];
+		a->pool = p;
+		a->tid = j;
+		if ( pthread_create( &p->tid[p->workers], NULL, tbPoolThread, a ) != 0 ) break;
+		p->workers++;
+	}
+}
+
+/* expands every parent in cur; returns once all kids are written */
+static void tbPoolRun( tbPool *p, const simPlayer *cur, int curCount ) {
+	pthread_mutex_lock( &p->mu );
+	p->cur = cur;
+	p->curCount = curCount;
+	atomic_store_explicit( &p->next, 0, memory_order_relaxed );
+	p->busy = p->workers;
+	p->gen++;
+	pthread_cond_broadcast( &p->go );
+	pthread_mutex_unlock( &p->mu );
+	tbDrain( p );
+	pthread_mutex_lock( &p->mu );
+	while ( p->busy > 0 ) pthread_cond_wait( &p->fin, &p->mu );
+	pthread_mutex_unlock( &p->mu );
+}
+
+static void tbPoolStop( tbPool *p ) {
+	int j;
+	pthread_mutex_lock( &p->mu );
+	p->quit = 1;
+	pthread_cond_broadcast( &p->go );
+	pthread_mutex_unlock( &p->mu );
+	for ( j = 0; j < p->workers; j++ ) pthread_join( p->tid[j], NULL );
+	pthread_cond_destroy( &p->go );
+	pthread_cond_destroy( &p->fin );
+	pthread_mutex_destroy( &p->mu );
+}
+
+#define TB_RADIX_BITS 16
+#define TB_RADIX ( 1 << TB_RADIX_BITS )
+
+/* LSD radix sort by key, 16 bits a pass. Each pass is stable and the
+ * ranks go in by slot, so equal values stay in slot order: the order
+ * qsort gave with the value-then-index compare. Bits every key shares
+ * cost no pass, and the beam's values agree in their top dozen bits.
+ * cnt holds TB_RADIX counters. */
+static tbRank *tbRankSort( tbRank *a, tbRank *tmp, int n, int *cnt ) {
+	uint64_t diff = 0;
+	int shift, i;
+	if ( n < 2 ) return a;
+	for ( i = 1; i < n; i++ ) diff |= a[i].key ^ a[0].key;
+	for ( shift = 0; shift < 64; shift += TB_RADIX_BITS ) {
+		int sum = 0;
+		tbRank *t;
+		if ( !( ( diff >> shift ) & ( TB_RADIX - 1 ) ) ) continue;
+		memset( cnt, 0, sizeof( int ) * TB_RADIX );
+		for ( i = 0; i < n; i++ ) cnt[( a[i].key >> shift ) & ( TB_RADIX - 1 )]++;
+		for ( i = 0; i < TB_RADIX; i++ ) {
+			int c = cnt[i];
+			cnt[i] = sum;
+			sum += c;
+		}
+		for ( i = 0; i < n; i++ ) tmp[cnt[( a[i].key >> shift ) & ( TB_RADIX - 1 )]++] = a[i];
+		t = a;
+		a = tmp;
+		tmp = t;
+	}
+	return a;
 }
 
 typedef struct {
@@ -416,7 +622,13 @@ int tbeamRun( const tbeamCfg *cfg, const simPlayer *start, plan *out, simPlayer 
 	simPlayer *cur = malloc( sizeof( simPlayer ) * (unsigned long)(width) );
 	simPlayer *next = malloc( sizeof( simPlayer ) * (unsigned long)(width) );
 	tbKid *kids = malloc( sizeof( tbKid ) * (unsigned long)(maxKids) );
-	int *order = malloc( sizeof( int ) * (unsigned long)(maxKids) );
+	tbRank *rankBuf = malloc( sizeof( tbRank ) * ( size_t )maxKids );
+	tbRank *rankTmp = malloc( sizeof( tbRank ) * ( size_t )maxKids );
+	int *kidCount = malloc( sizeof( int ) * ( size_t )width );
+	uint8_t *kidClass = malloc( ( size_t )maxKids );
+	uint64_t *kidRank = malloc( sizeof( uint64_t ) * ( size_t )maxKids );
+	int *radixCnt = malloc( sizeof( int ) * TB_RADIX );
+	tbPool pool_;
 	uint64_t *seen = NULL;
 	int seenCap = 1;
 	tbLink **links = calloc( ( size_t )cfg->maxTicks + 2, sizeof( tbLink * ) );
@@ -427,7 +639,6 @@ int tbeamRun( const tbeamCfg *cfg, const simPlayer *start, plan *out, simPlayer 
 	simPlayer termState;
 	double termValue = 1e18;
 	int termRun = -1;
-	tbJob jobs[TB_MAX_THREADS];
 	/* the windup pool: its own links, and each timed root's seed */
 	tbLink **wLinks = NULL;
 	tbSeed *pool = NULL;
@@ -435,10 +646,11 @@ int tbeamRun( const tbeamCfg *cfg, const simPlayer *start, plan *out, simPlayer 
 
 	while ( seenCap < width * 4 ) seenCap <<= 1;
 	seen = malloc( sizeof( uint64_t ) * (unsigned long)(seenCap) );
-	if ( !cur || !next || !kids || !order || !seen || !links ) {
+	if ( !cur || !next || !kids || !rankBuf || !rankTmp || !kidCount || !kidClass || !kidRank || !radixCnt || !seen || !links ) {
 		fprintf( stderr, "tbeam: out of memory\n" );
 		exit( 1 );
 	}
+	tbPoolStart( &pool_, cfg, kids, kidCount, kidClass, kidRank, threads );
 	memset( &termLink, 0, sizeof( termLink ) );
 	memset( &termState, 0, sizeof( termState ) );
 	cur[0] = *start;
@@ -458,31 +670,13 @@ int tbeamRun( const tbeamCfg *cfg, const simPlayer *start, plan *out, simPlayer 
 			exit( 1 );
 		}
 		for ( t = 0; t < cfg->windupPool && curCount > 0; t++ ) {
-			int nThreads = threads < curCount ? threads : curCount;
-			int chunk = ( curCount + nThreads - 1 ) / nThreads, j, kc = 0, kept = 0, i;
-			pthread_t tid[TB_MAX_THREADS];
-			int started[TB_MAX_THREADS];
-			memset( started, 0, sizeof( started ) );
-			for ( j = 0; j < nThreads; j++ ) {
-				jobs[j].cfg = cfg;
-				jobs[j].cur = cur;
-				jobs[j].from = j * chunk;
-				jobs[j].to = jobs[j].from + chunk < curCount ? jobs[j].from + chunk : curCount;
-				jobs[j].tid = j;
-				jobs[j].kids = kids + ( size_t )jobs[j].from * TB_MAX_ACTIONS;
-				jobs[j].count = 0;
-				if ( jobs[j].from >= jobs[j].to ) continue;
-				if ( j == 0 ) continue;
-				started[j] = pthread_create( &tid[j], NULL, tbWorker, &jobs[j] ) == 0;
-				if ( !started[j] ) tbWorker( &jobs[j] );
-			}
-			if ( jobs[0].from < jobs[0].to ) tbWorker( &jobs[0] );
-			for ( j = 1; j < nThreads; j++ ) if ( started[j] ) pthread_join( tid[j], NULL );
-			for ( j = 0; j < nThreads; j++ ) {
+			int j, kc = 0, kept = 0, i;
+			tbRank *rank;
+			tbPoolRun( &pool_, cur, curCount );
+			for ( j = 0; j < curCount; j++ ) {
 				int k;
-				if ( jobs[j].from >= jobs[j].to ) continue;
-				for ( k = 0; k < jobs[j].count; k++ ) {
-					tbKid *kid = &jobs[j].kids[k];
+				for ( k = 0; k < kidCount[j]; k++ ) {
+					tbKid *kid = &kids[( size_t )j * TB_MAX_ACTIONS + ( size_t )k];
 					if ( kid->state.dead || kid->state.finished ) continue;
 					if ( kid->state.started ) {
 						/* the estimate floors speed at 320, so a crossing
@@ -504,15 +698,16 @@ int tbeamRun( const tbeamCfg *cfg, const simPlayer *start, plan *out, simPlayer 
 						sd->link = kid->link;
 						continue;
 					}
-					order[kc++] = ( int )( kid - kids );
+					rankBuf[kc].key = kidRank[kid - kids];
+					rankBuf[kc].idx = ( int )( kid - kids );
+					kc++;
 				}
 			}
-			tbSortBase = kids;
-			qsort( order, (unsigned long)(kc), sizeof( int ), tbCmp );
+			rank = tbRankSort( rankBuf, rankTmp, kc, radixCnt );
 			memset( seen, 0, sizeof( uint64_t ) * ( size_t )seenCap );
 			wLinks[t + 1] = malloc( sizeof( tbLink ) * (unsigned long)(width) );
 			for ( i = 0; i < kc && kept < width; i++ ) {
-				tbKid *kid = &kids[order[i]];
+				tbKid *kid = &kids[rank[i].idx];
 				uint64_t key = kid->key | 1u;
 				uint32_t h = ( uint32_t )( ( key * 0x9E3779B97F4A7C15ull ) >> 32 ) & ( (unsigned int)(seenCap - 1) );
 				int dup = 0;
@@ -553,36 +748,27 @@ int tbeamRun( const tbeamCfg *cfg, const simPlayer *start, plan *out, simPlayer 
 	}
 
 	for ( t = 0; t < cfg->maxTicks && curCount > 0; t++ ) {
-		int nThreads = threads < curCount ? threads : curCount;
-		int chunk = ( curCount + nThreads - 1 ) / nThreads, j, kc = 0, kept = 0, i;
-		pthread_t tid[TB_MAX_THREADS];
-		int started[TB_MAX_THREADS];
+		int j, kc = 0, kept = 0, i;
+		tbRank *rank;
 		double bestLive = 1e18;
-		memset( started, 0, sizeof( started ) );
-		for ( j = 0; j < nThreads; j++ ) {
-			jobs[j].cfg = cfg;
-			jobs[j].cur = cur;
-			jobs[j].from = j * chunk;
-			jobs[j].to = jobs[j].from + chunk < curCount ? jobs[j].from + chunk : curCount;
-			jobs[j].tid = j;
-			jobs[j].kids = kids + ( size_t )jobs[j].from * TB_MAX_ACTIONS;
-			jobs[j].count = 0;
-			if ( jobs[j].from >= jobs[j].to ) continue;
-			if ( j == 0 ) continue;
-			started[j] = pthread_create( &tid[j], NULL, tbWorker, &jobs[j] ) == 0;
-			if ( !started[j] ) tbWorker( &jobs[j] );
-		}
-		if ( jobs[0].from < jobs[0].to ) tbWorker( &jobs[0] );
-		for ( j = 1; j < nThreads; j++ ) if ( started[j] ) pthread_join( tid[j], NULL );
+		tbPoolRun( &pool_, cur, curCount );
 
-		/* deterministic merge: thread ranges in order; terminals leave */
-		for ( j = 0; j < nThreads; j++ ) {
+		/* deterministic merge: parents in order; terminals leave */
+		for ( j = 0; j < curCount; j++ ) {
 			int k;
-			if ( jobs[j].from >= jobs[j].to ) continue;
-			for ( k = 0; k < jobs[j].count; k++ ) {
-				tbKid *kid = &jobs[j].kids[k];
-				if ( kid->state.dead ) continue;
-				if ( kid->state.finished ) {
+			size_t o = ( size_t )j * TB_MAX_ACTIONS;
+			for ( k = 0; k < kidCount[j]; k++ ) {
+				tbKid *kid;
+				uint8_t c = kidClass[o + ( size_t )k];
+				if ( c == TB_LIVE ) {
+					rankBuf[kc].key = kidRank[o + ( size_t )k];
+					rankBuf[kc].idx = ( int )( o + ( size_t )k );
+					kc++;
+					continue;
+				}
+				if ( c == TB_DEAD ) continue;
+				kid = &kids[o + ( size_t )k];
+				if ( c == TB_FINISHED ) {
 					int run = simRunTimeMs( &kid->state );
 					if ( run > 0 && ( termRun < 0 || run < termRun ) ) {
 						termRun = run;
@@ -593,7 +779,8 @@ int tbeamRun( const tbeamCfg *cfg, const simPlayer *start, plan *out, simPlayer 
 					}
 					continue;
 				}
-				if ( cfg->endArc > 0.0f && kid->state.started && kid->s >= cfg->endArc ) {
+				{
+					/* TB_END_ARC */
 					double val = kid->value;
 					if ( cfg->endSpeedBonus != 0.0f ) {
 						const float *v2 = kid->state.ps.velocity;
@@ -605,17 +792,14 @@ int tbeamRun( const tbeamCfg *cfg, const simPlayer *start, plan *out, simPlayer 
 						termLink = kid->link;
 						termState = kid->state;
 					}
-					continue;
 				}
-				order[kc++] = ( int )( kid - kids );
 			}
 		}
-		tbSortBase = kids;
-		qsort( order, (unsigned long)(kc), sizeof( int ), tbCmp );
+		rank = tbRankSort( rankBuf, rankTmp, kc, radixCnt );
 		memset( seen, 0, sizeof( uint64_t ) * ( size_t )seenCap );
 		links[t + 1] = malloc( sizeof( tbLink ) * (unsigned long)(width) );
 		for ( i = 0; i < kc && kept < width; i++ ) {
-			tbKid *kid = &kids[order[i]];
+			tbKid *kid = &kids[rank[i].idx];
 			uint64_t key = kid->key | 1u;
 			uint32_t h = ( uint32_t )( ( key * 0x9E3779B97F4A7C15ull ) >> 32 ) & ( (unsigned int)(seenCap - 1) );
 			int dup = 0;
@@ -733,6 +917,7 @@ int tbeamRun( const tbeamCfg *cfg, const simPlayer *start, plan *out, simPlayer 
 		printf( "tbeam: no terminal in %d ticks\n", t );
 	}
 done:
+	tbPoolStop( &pool_ );
 	if ( wLinks ) {
 		for ( t = 0; t <= wLayers + 1; t++ ) free( wLinks[t] );
 		free( wLinks );
@@ -743,7 +928,12 @@ done:
 	free( cur );
 	free( next );
 	free( kids );
-	free( order );
+	free( rankBuf );
+	free( rankTmp );
+	free( kidCount );
+	free( kidClass );
+	free( kidRank );
+	free( radixCnt );
 	free( seen );
 	return rc;
 }

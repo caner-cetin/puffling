@@ -30,10 +30,13 @@ typedef struct {
 	float k;                  /* v-squared gain per second */
 	float lookSeconds;        /* how far ahead a wall is priced, 0: off */
 	float aheadSeconds;       /* judge states where their velocity takes them, 0: off */
-	int aheadSteps;           /* sub-steps of that flight */
+	int aheadSteps;           /* most traces that flight may take */
 	float aimUnits;           /* ruler lookahead for the heading term, 0: off */
 	float aimWeight;          /* share of the speed the heading term scales */
 	float aimDeadzone;        /* degrees of heading error the term ignores */
+	float crossWeight;        /* ms per unit of distance from the ruler; 0: off */
+	float crossDeadzone;      /* units of cross-track distance the weight ignores */
+	int rejectHurt;           /* drop a falling state whose landing is in a hurt volume */
 	float turnAccel;          /* sideways ups per second the air turn has */
 	int pressTicks;           /* fall ticks the jump is pre-pressed on; the
 	                           * single tick can miss a slope landing and

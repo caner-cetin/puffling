@@ -175,7 +175,7 @@ int main( int argc, char **argv ) {
 			"  puffling compare <bsp> <plan.tas> <engine-tas-inputs.csv> [--tolerance U]\n"
 			"  puffling lattice <bsp> [--ruler R] [--time S] [--out plan.tas] [--epsilon E] [--h-speed V] [--bucket B] [--headings N] [--sides] [--tick-cap N] [--walk-hop N] [--max-states N] [--look U] [--no-prestart] [--windup-to x y] [--fan] [--corner-windup] [--windup K] [--prefix plan --cut-from A --cut-step S [--cut-tick N] [--cut-air] [--cut-offset N] [--first-jump]] [--coarse U] [--pads] [--no-nav] [--max-cross U] [--goal-box x0 x1 y0 y1 z0 z1] [--goal-rl] [--goal-ammo N] [--goal-speed V] [--goal-health N] [--stall S] [--fan-speed V] [--max-launch-speed V] [--crashjunk] [--crash-price MS] [--crash-loss MS_PER_UPS] [--skims]\n"
 			"  puffling optim <bsp> --plan plan.tas [--hops plan.tas.hops] [--out out.tas] [--time S] [--rounds N] [--batch N] [--seed N] [--from-hop K] [--to-hop K] [--min-health H] [--goal-box x0 x1 y0 y1 z0 z1] [--goal-speed V] [--goal-health N] [--goal-ammo N] [--at-tick T] [--to-teleport] [--max-cross U] [--max-drop U] [--floor-depth U] [--skim]\n"
-			"  puffling tbeam <bsp> --ruler R [--spawn x y z yaw] [--spawn-vel vx vy vz] [--spawn-jump ms] [--spawn-started step] [--dump-arc A N DIR] [--width N] [--ticks N] [--out plan.tas]\n"
+			"  puffling tbeam <bsp> --ruler R [--spawn x y z yaw] [--spawn-vel vx vy vz] [--spawn-jump ms] [--spawn-started step] [--dump-arc A N DIR] [--width N] [--ticks N] [--cross-weight MS] [--cross-deadzone U] [--reject-hurt] [--out plan.tas]\n"
 			"  puffling stitch <bsp> --refs R [--window N] [--from x y z vx vy vz yaw | --from-state FILE] [--out plan.tas]\n"
 			"  puffling follow <bsp> --refs LINE [--refs LINE ...] [--from x y z vx vy vz yaw | --from-state FILE] [--gravity N]\n"
 			"                   [--first-sample N] [--state-out PREFIX] [--out plan.tas]\n"
@@ -934,6 +934,9 @@ int main( int argc, char **argv ) {
 		cfg.aimWeight = 0.5f;
 		cfg.pressTicks = 1;
 		cfg.aimDeadzone = 15.0f;
+		cfg.crossWeight = 0.0f;
+		cfg.crossDeadzone = 0.0f;
+		cfg.rejectHurt = 0;
 		cfg.windupXMin = -1e9f;
 		cfg.windupXMax = 1e9f;
 		cfg.threads = 8;
@@ -968,6 +971,9 @@ int main( int argc, char **argv ) {
 			}
 			else if ( !strcmp( argv[i], "--aim-weight" ) && i + 1 < argc ) cfg.aimWeight = (float)(atof( argv[++i] ));
 			else if ( !strcmp( argv[i], "--aim-deadzone" ) && i + 1 < argc ) cfg.aimDeadzone = (float)(atof( argv[++i] ));
+			else if ( !strcmp( argv[i], "--cross-weight" ) && i + 1 < argc ) cfg.crossWeight = (float)(atof( argv[++i] ));
+			else if ( !strcmp( argv[i], "--cross-deadzone" ) && i + 1 < argc ) cfg.crossDeadzone = (float)(atof( argv[++i] ));
+			else if ( !strcmp( argv[i], "--reject-hurt" ) ) cfg.rejectHurt = 1;
 			else if ( !strcmp( argv[i], "--press" ) && i + 1 < argc ) cfg.pressTicks = atoi( argv[++i] );
 			else if ( !strcmp( argv[i], "--threads" ) && i + 1 < argc ) cfg.threads = atoi( argv[++i] );
 			else if ( !strcmp( argv[i], "--snap-margin" ) && i + 1 < argc ) simSnapMargin = (float)(atof( argv[++i] ));
