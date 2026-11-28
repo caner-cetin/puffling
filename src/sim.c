@@ -577,7 +577,7 @@ static void simFindGameTriggers( simWorld *w, const simEnt *ents, int count ) {
 			w->nPushes++;
 		} else if ( !strcmp( ents[i].classname, "trigger_hurt" ) ) {
 			simHurt *h;
-			if ( w->nHurts == 8 ) continue;
+			if ( w->nHurts == SIM_MAX_HURTS ) continue;
 			h = &w->hurts[w->nHurts];
 			memset( h, 0, sizeof( *h ) );
 			h->boxCount = boxes;

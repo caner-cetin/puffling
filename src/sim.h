@@ -38,6 +38,7 @@ static inline int simJumpActive( const playerState_t *ps ) {
  * the ramp), so keep each brush box and test them separately. mins/maxs
  * is the union, for reporting and for the push aim. */
 #define SIM_TRIGGER_BOXES 8
+#define SIM_MAX_HURTS 32
 typedef struct {
 	vec3_t mins, maxs;   /* union of the trigger brush boxes */
 	int boxCount;
@@ -84,7 +85,7 @@ typedef struct {
 	int nTeleports;
 	simPush pushes[8];
 	int nPushes;
-	simHurt hurts[8];
+	simHurt hurts[SIM_MAX_HURTS];  /* bull-highway has 12 */
 	int nHurts;
 	simMover movers[8];
 	int nMovers;
