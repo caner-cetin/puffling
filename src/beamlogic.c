@@ -47,6 +47,15 @@ int searchAdvanceGates( const beamCfg *cfg, int gateIdx, const playerState_t *ps
 	int k, best = gateIdx;
 	const float *origin = ps->origin;
 	if ( cfg->groundedGates && !simGrounded( ps ) ) return gateIdx;
+	/* a windup loop's gates are a lap: skipping one skips the lap */
+	if ( cfg->loopGates ) {
+		if ( gateIdx < cfg->gateCount ) {
+			float dx = cfg->gates[gateIdx][0] - origin[0];
+			float dy = cfg->gates[gateIdx][1] - origin[1];
+			if ( dx * dx + dy * dy < SEARCH_GATE_RADIUS * SEARCH_GATE_RADIUS ) return gateIdx + 1;
+		}
+		return gateIdx;
+	}
 	for ( k = gateIdx; k < cfg->gateCount; k++ ) {
 		float dx = cfg->gates[k][0] - origin[0];
 		float dy = cfg->gates[k][1] - origin[1];
@@ -93,8 +102,34 @@ float searchGateDistance( const simPlayer *state, int gateIdx, const beamCfg *cf
 float searchNodeScore( const simPlayer *state, int gateIdx, qboolean finished,
 	const beamCfg *cfg ) {
 	const playerState_t *p = &state->ps;
-	if ( state->dead ) return -1e9f;
+	/* -1e9 becomes INT_MIN in the int score, and cmpNode's subtraction
+	 * overflows against any score >= 0, sorting the dead first. The loop
+	 * windup keeps its dead at -1e8 (-1.6e9, still culled) so its sort
+	 * holds; the default keeps -1e9 so older searches stay byte-identical */
+	if ( state->dead ) return cfg->loopGates ? -1.0e8f : -1e9f;
 	if ( finished ) return 1.0e8f - ( float )( state->finishStep ) * 8.0f;
+	if ( cfg->loopGates ) {
+		/* the record's bull-highway windup laps the spawn room before it
+		 * crosses: a greedy beam never starts a lap, so the gates force
+		 * it, and the line only counts after the last one. -1e8 scores
+		 * below the beam's cull (int score <= -1e9 after the 16x) */
+		if ( gateIdx < cfg->gateCount ) {
+			if ( state->started ) return -1.0e8f;
+			return ( float )( gateIdx ) * 10000.0f - searchGateDistance( state, gateIdx, cfg ) + 0.5f * beamSpeedXY( p );
+		}
+		/* the crossing's vz picks the phase of the hop chain after the
+		 * line (where the next landings fall): one windup per vz band
+		 * hands the lattice one root per phase */
+		if ( state->started ) {
+			float vz = simGrounded( p ) ? 0.0f : p->velocity[2];
+			if ( vz <= cfg->loopCrossVzLo || vz > cfg->loopCrossVzHi ) return -1.0e8f;
+		}
+		{
+			float ax = cfg->crossAim[0] - p->origin[0], ay = cfg->crossAim[1] - p->origin[1];
+			float al = sqrtf( ax * ax + ay * ay );
+			return 5.0e5f + ( al > 1.0f ? 4.0f * ( p->velocity[0] * ax + p->velocity[1] * ay ) / al : 0.0f );
+		}
+	}
 	if ( cfg->crossHandover && cfg->hasCrossAim ) {
 		/* before the line, rank by what the crossing will be scored on:
 		 * the velocity toward the corner. Gate distance would reward

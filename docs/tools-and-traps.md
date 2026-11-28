@@ -248,3 +248,31 @@ PUFFLING_RENDERER=opengl ./build/release/puffling gate --map build/data/<map>.bs
 - "--no-nav" in older commands did nothing before the option existed.
 - Lattice frontiers from rulers without `# end` or `--max-cross` may be a
   fall projected onto a far segment.
+
+## The beam's score sort overflows against dead states
+
+`searchNodeScore` returns -1e9 for a dead state, and the int score is that
+times 16, which saturates to INT_MIN. `cmpNode` (`src/search.c`) sorts by
+`nb->score - na->score`, which overflows whenever one side is INT_MIN and
+the other is 0 or more: the dead sort first, and the beam's cull
+(`score <= -1e9`) then stops at the first candidate and keeps nothing.
+Seen on bull-highway's loop windup: 11,264 live candidates, kept 0. The
+loop windup scores its dead at -1e8 to avoid it. The default path still
+has the bug; fixing the comparator may change existing beam outputs, so
+it needs its own change and a byte check of the reference plans.
+
+## Several windup roots deadlock the forked search
+
+With more than one root from `latticeEntry` the lattice forks one search
+per root (`src/lattice.c`, "One search per windup"). A loop windup runs
+the beam's thread pool before that fork, and the children start without
+their worker threads: eight children sat at 0% CPU for 16 minutes. Use
+`--windup K` to build and search one band at a time.
+
+## optim's progress mode re-rolled unset hops
+
+In `--at-tick` mode the seed caches states only for the hops it rolled
+before the scoring tick (`best.used`). `--to-hop` past that let a mutation
+re-roll from an unset cache entry, and the climber accepted garbage
+(steps and arc -349807008) and then failed its final replay. The mutation
+range is now clamped to `best.used`; finish-time runs are unchanged.

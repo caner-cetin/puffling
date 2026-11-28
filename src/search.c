@@ -339,6 +339,21 @@ static void beamExpandRange( void *arg, int tid, int from, int to ) {
 			kid->finished = kid->state.finished;
 			kid->bucket = searchBucketKey( &kid->state, kid->gateIdx, j->cfg );
 			kid->score = ( int )( searchNodeScore( &kid->state, kid->gateIdx, kid->finished, j->cfg ) * 16.0f );
+			/* bull-highway's line is a floor edge with a pit behind it: a
+			 * loop crossing counts only if 100 moves of coasting from it
+			 * (no new jump) do not die there */
+			if ( j->cfg->loopGates && kid->state.started && kid->score > -1000000000 ) {
+				simPlayer c = kid->state;
+				int s2;
+				for ( s2 = 0; s2 < 100 && !c.dead; s2++ ) {
+					simCmd cc; memset( &cc, 0, sizeof( cc ) );
+					cc.forward = 127;
+					cc.yaw = c.ps.viewangles[YAW];
+					simStep( j->w, &c, &cc );
+					if ( simGrounded( &c.ps ) && s2 > 2 ) break;
+				}
+				if ( c.dead ) kid->score = -1600000000;
+			}
 			if ( searchBeamNoSlams && simStepContact.hit
 				&& simStepContact.cls == SIM_CONTACT_WALL )
 				kid->score = -2000000000;
@@ -914,6 +929,45 @@ static int windupRun( const simWorld *w, float gateX, float gateY,
 int searchWindupCross( const simWorld *w, float gateX, float gateY,
 	float dirX, float dirY, int beamWidth, int totalTicks, plan *out, simPlayer *entry ) {
 	return windupRun( w, gateX, gateY, dirX, dirY, NULL, beamWidth, totalTicks, out, entry );
+}
+
+/* --windup-loop: the windup passes these gates in order, then crosses the
+ * line toward the aim. The crossing is terminal and scored by its velocity
+ * toward the aim, as windupRun does. */
+int searchWindupLoop( const simWorld *w, const float ( *gates )[2], int gateCount,
+	float crossVzLo, float crossVzHi, float aimX, float aimY, int beamWidth, int totalTicks, plan *out, simPlayer *entry ) {
+	beamCfg cfg;
+	float g[16][2];
+	int t, k;
+	simPlayer p;
+	if ( gateCount < 1 || gateCount > 16 ) return -1;
+	for ( k = 0; k < gateCount; k++ ) { g[k][0] = gates[k][0]; g[k][1] = gates[k][1]; }
+	memset( &cfg, 0, sizeof( cfg ) );
+	cfg.beamWidth = beamWidth;
+	cfg.totalTicks = totalTicks;
+	cfg.gates = g;
+	cfg.gateCount = gateCount;
+	cfg.spawnAtWorldStart = qtrue;
+	cfg.crossHandover = qtrue;
+	cfg.hasCrossAim = qtrue;
+	cfg.crossAim[0] = aimX;
+	cfg.crossAim[1] = aimY;
+	cfg.loopGates = qtrue;
+	cfg.loopCrossVzLo = crossVzLo;
+	cfg.loopCrossVzHi = crossVzHi;
+	if ( beamRun( w, &cfg, out, NULL ) < 0 || out->count == 0 ) return -1;
+	simInitPlayer( w, &p );
+	for ( t = 0; t < out->count; t++ ) {
+		simCmd cmd;
+		planRowCmd( &out->rows[t], 0, &cmd );
+		simStep( w, &p, &cmd );
+	}
+	if ( !p.started ) return -1;
+	*entry = p;
+	printf( "prestart: loop windup (vz %.0f..%.0f) crossed at tick %d, speed %.1f, vz %.0f, at %.0f %.0f, heading %.0f\n",
+		(double)(crossVzLo), (double)(crossVzHi), out->count, (double)(speedXY( &p.ps )), (double)(p.ps.velocity[2]), (double)(p.ps.origin[0]), (double)(p.ps.origin[1]),
+		(double)(atan2f( p.ps.velocity[1], p.ps.velocity[0] ) * 180.0f / ( float )M_PI) );
+	return out->count;
 }
 
 int searchWindupAim( const simWorld *w, float aimX, float aimY,

@@ -323,7 +323,16 @@ end a route, so a search to a point before the finish converges;
 `--h-speed V` must exceed the speed the run reaches, or the heuristic
 overestimates and the search stops early on a poor route. `--stall S`
 stops once the best route has not improved for S seconds. `--fan-speed V`
-narrows the heading fan above V ups. A ruler line `# warp` marks the next
+narrows the heading fan above V ups. `--windup-loop "x,y;x,y;..."` replaces
+the prestart with a beam that laps those gates in order before it may touch
+the start line, then crosses toward a point 400 units down the ruler
+(`--windup-ticks`, default 900; `--windup-width`, default 256). A crossing
+counts only if 100 moves of coasting from it do not die (a line on a floor
+edge with a pit behind it). `--windup-bands N` builds one windup per band
+of crossing vz (-400 to 270 split N ways), because the vz sets where the
+next landings fall; `--windup K` searches band K alone. It is for a start
+room the record laps for speed (bull-highway: 659 ups at the line, band 4
+of 8, against the straight prestart's 578). A ruler line `# warp` marks the next
 point as a teleport destination: the chord into it has no arc and no
 projection, and the line past it counts only within 600 units. `# end` stops
 the line there instead of extending it to the finish trigger. `arc --hop`

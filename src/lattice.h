@@ -77,6 +77,11 @@ typedef struct {
 	qboolean hasWindupTo; /* hand over after a second grounded gate, the
 	                       * launch lip, rather than at the start line */
 	float windupTo[2];   /* that lip's x y */
+	int windupLoopCount;      /* --windup-loop: gates the windup laps */
+	float windupLoop[16][2];  /* before it crosses the line (0: off) */
+	int windupLoopTicks;      /* its beam horizon (default 900) */
+	int windupLoopWidth;      /* its beam width (default 256) */
+	int windupLoopBands;      /* one windup root per crossing-vz band (default 1) */
 	const char *prefix;  /* a plan to hand over from instead of windups: each
 	                      * cut along it becomes a root */
 	float cutFrom, cutStep;  /* ruler arcs of the first cut and the spacing */

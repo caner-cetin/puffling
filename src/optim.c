@@ -400,6 +400,10 @@ int runOptim( const simWorld *w, const char *planPath, const char *hopsPath,
 		int lo = cfg->fromHop > 0 ? cfg->fromHop : 0;
 		int hi = cfg->toHop > 0 && cfg->toHop < n ? cfg->toHop : n;
 		int pick = -1;
+		/* a progress run caches states only for the hops rolled before
+		 * atTick: a later hop would re-roll from an unset cache entry
+		 * (seen: steps and arc -349807008 accepted as the best) */
+		if ( cfg->atTick > 0 && hi > best.used ) hi = best.used;
 		if ( lo >= hi ) break;
 		for ( i = 0; i < batch; i++ ) {
 			int k = lo + ( int )( optimRand( &rng ) % ( unsigned )( hi - lo ) );

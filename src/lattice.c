@@ -431,6 +431,8 @@ static plan *latticeChildPre;
  * cfg in runLattice, read by latticeEntry. */
 static float latticeWindupTo[2];
 static qboolean latticeHasWindupTo;
+/* --windup-loop, read by latticeEntry the same way */
+static const latticeCfg *latticeLoopCfg;
 
 static int latticeEntry( const simWorld *w, const refPoint *refs, const float *arc,
 	int refCount, plan *pres, simPlayer *entries, int maxEntries, qboolean fanOut,
@@ -475,6 +477,40 @@ static int latticeEntry( const simWorld *w, const refPoint *refs, const float *a
 		}
 	}
 	if ( ticks < 150 ) ticks = 150;
+	if ( latticeLoopCfg && latticeLoopCfg->windupLoopCount > 0 ) {
+		/* the windup laps the spawn room through the given gates, then
+		 * crosses toward a point 400 units down the line */
+		refPoint aim;
+		const latticeCfg *lc = latticeLoopCfg;
+		float aimArc = lineArc + 400.0f;
+		if ( aimArc > arc[refCount - 1] ) aimArc = arc[refCount - 1];
+		stitchPointAt( refs, arc, refCount, aimArc, &aim );
+		{
+			/* the crossing vz spans a fall from the room's floor
+			 * (about -400) to a fresh jump (270): N equal bands, one
+			 * root each, and the lattice keeps the best run */
+			int bands = lc->windupLoopBands > 0 ? lc->windupLoopBands : 1, b, got = 0;
+			if ( bands > maxEntries ) bands = maxEntries;
+			for ( b = 0; b < bands; b++ ) {
+				/* --windup K builds band K alone: several roots go to the
+				 * forked per-root search, which deadlocks once the
+				 * beam's thread pool has started */
+				if ( lc->windup >= 0 && b != lc->windup ) continue;
+				float lo = bands == 1 ? -1.0e9f : -400.0f + 680.0f * (float)(b) / (float)(bands);
+				float hi = bands == 1 ? 1.0e9f : -400.0f + 680.0f * (float)(b + 1) / (float)(bands);
+				if ( b == 0 && bands > 1 ) lo = -1.0e9f;
+				if ( b == bands - 1 && bands > 1 ) hi = 1.0e9f;
+				memset( &pres[got], 0, sizeof( pres[got] ) );
+				if ( searchWindupLoop( w, ( const float ( * )[2] )lc->windupLoop, lc->windupLoopCount,
+					lo, hi, aim.x, aim.y, lc->windupLoopWidth > 0 ? lc->windupLoopWidth : 256,
+					lc->windupLoopTicks > 0 ? lc->windupLoopTicks : 900, &pres[got], &entries[got] ) > 0 )
+					got++;
+			}
+			if ( got > 0 ) return got;
+		}
+		printf( "lattice: loop windup never crossed after its last gate\n" );
+		return 0;
+	}
 	/* A start line that hangs over a pit cannot be stood in. Hand over
 	 * on the last floor before it with the fastest grounded state the
 	 * windup beam finds, and let the first hop jump the line and the
@@ -739,6 +775,7 @@ int runLattice( const simWorld *w, const char *ruler, const latticeCfg *cfg, pla
 	memset( pres, 0, sizeof( pres ) );
 	memset( &frontier, 0, sizeof( frontier ) );
 	latticeHasWindupTo = cfg->hasWindupTo;
+	latticeLoopCfg = cfg->windupLoopCount > 0 ? cfg : NULL;
 	if ( cfg->hasWindupTo ) {
 		latticeWindupTo[0] = cfg->windupTo[0];
 		latticeWindupTo[1] = cfg->windupTo[1];

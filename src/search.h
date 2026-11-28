@@ -51,6 +51,11 @@ typedef struct {
                                    * crossAim when hasCrossAim */
     qboolean hasCrossAim;
     float crossAim[2];
+    float loopCrossVzLo, loopCrossVzHi; /* the loop crossing's vz band (grounded: 0) */
+    qboolean loopGates;           /* the gates are a windup loop before the
+                                   * line: a touch of the line before the
+                                   * last gate is discarded, and after it the
+                                   * beam ranks by velocity toward crossAim */
     const char *outPlan;
 } beamCfg;
 
@@ -141,6 +146,8 @@ int searchWindupCross( const simWorld *w, float gateX, float gateY,
 	float dirX, float dirY, int beamWidth, int totalTicks, plan *out, simPlayer *entry );
 /* the same, scored by the velocity toward a point (the first corner):
  * a crossing pointed at the corner from where it crosses */
+int searchWindupLoop( const simWorld *w, const float ( *gates )[2], int gateCount,
+	float crossVzLo, float crossVzHi, float aimX, float aimY, int beamWidth, int totalTicks, plan *out, simPlayer *entry );
 int searchWindupAim( const simWorld *w, float aimX, float aimY,
 	int beamWidth, int totalTicks, plan *out, simPlayer *entry );
 
