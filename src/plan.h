@@ -57,4 +57,40 @@ void planWriteExact( const plan *p, const char *path );
 void planRowCmd( const planRow *r, int k, simCmd *out );
 int planRoundMove( float v );
 
+/* The switches that change what a plan replays or what its hops re-roll
+ * to. Every plan writer records the ones set in the process, and the
+ * gravity, under a "# puffling env v1" marker:
+ *
+ *   # puffling env v1
+ *   # env PUFFLING_RAMP_JUMP=1
+ *   # gravity 750
+ *
+ * The engine skips comment rows, so the header costs the gate nothing. */
+#define PLAN_ENV_MAX 16
+extern const char *const planEnvNames[];
+typedef struct {
+	int recorded;                 /* the file has the marker */
+	int gravity;                  /* 800 when the file names none */
+	const char *values[PLAN_ENV_MAX]; /* per planEnvNames entry; NULL unset */
+	char store[PLAN_ENV_MAX][128];
+} planEnv;
+/* the gravity planWrite records; main sets it after --gravity */
+extern int planGravity;
+/* read a plan file's header; returns 0 when the file cannot be opened */
+int planEnvRead( const char *path, planEnv *out );
+/* the process's own switches and planGravity, in the same shape */
+void planEnvCurrent( planEnv *out );
+/* Make the process match every recorded plan named on the command line:
+ * a switch the plan set and the process lacks is set, with a note on
+ * stderr. A switch set differently, set in the process but not in the
+ * plan, or a different gravity is an error: returns nonzero after
+ * printing what to change. PUFFLING_ENV_ANY=1 skips the check, for a
+ * deliberate replay under other rules. `gravity` is the --gravity value
+ * on the command line (800 without one). */
+int planEnvApply( int argc, char **argv, int gravity );
+/* "NAME=VALUE,NAME=VALUE;g800" over the switches that change a recorded
+ * command's replay (powerups, lockstep, settle) and the gravity: the key
+ * an archive stores per state. Hop-controller switches are left out. */
+void planEnvSignature( const planEnv *e, char *buf, int size );
+
 #endif

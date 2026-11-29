@@ -6,6 +6,137 @@
 #include <math.h>
 #include <sys/stat.h>
 
+const char *const planEnvNames[] = {
+	"PUFFLING_POWERUPS",
+	"PUFFLING_LOCKSTEP",
+	"PUFFLING_NO_SETTLE",
+	"PUFFLING_RAMP_JUMP",
+	"PUFFLING_SIDE_ONLY",
+	"PUFFLING_WALKOFF",
+	"PUFFLING_ROCKETS",
+	"PUFFLING_ROCKET_PITCH",
+	"PUFFLING_SQUASH",
+	"PUFFLING_SIDE_HOLD",
+	"PUFFLING_SIDE_LATCH",
+	"PUFFLING_YAW_CAP",
+	"PUFFLING_YAW_HOLD",
+	NULL
+};
+
+int planGravity = 800;
+
+static int planEnvIndex( const char *name, size_t len ) {
+	int i;
+	for ( i = 0; planEnvNames[i]; i++ )
+		if ( strlen( planEnvNames[i] ) == len && !strncmp( planEnvNames[i], name, len ) ) return i;
+	return -1;
+}
+
+int planEnvRead( const char *path, planEnv *out ) {
+	FILE *f = fopen( path, "r" );
+	char line[512];
+	memset( out, 0, sizeof( *out ) );
+	out->gravity = 800;
+	if ( !f ) return 0;
+	while ( fgets( line, sizeof( line ), f ) ) {
+		char *s = line, *eq, *end;
+		int k, g;
+		while ( *s == ' ' || *s == '\t' ) s++;
+		if ( *s != '#' ) {
+			/* the header sits above the first command row */
+			if ( *s && *s != '\n' && strncmp( s, "spawn ", 6 ) ) break;
+			continue;
+		}
+		if ( !strncmp( s, "# puffling env v1", 17 ) ) { out->recorded = 1; continue; }
+		if ( sscanf( s, "# gravity %d", &g ) == 1 ) { out->gravity = g; continue; }
+		if ( strncmp( s, "# env ", 6 ) ) continue;
+		s += 6;
+		eq = strchr( s, '=' );
+		if ( !eq ) continue;
+		k = planEnvIndex( s, ( size_t )( eq - s ) );
+		if ( k < 0 ) continue;
+		end = eq + 1 + strcspn( eq + 1, "\r\n" );
+		*end = 0;
+		snprintf( out->store[k], sizeof( out->store[k] ), "%s", eq + 1 );
+		out->values[k] = out->store[k];
+	}
+	fclose( f );
+	return 1;
+}
+
+void planEnvCurrent( planEnv *out ) {
+	int i;
+	memset( out, 0, sizeof( *out ) );
+	out->recorded = 1;
+	out->gravity = planGravity;
+	for ( i = 0; planEnvNames[i]; i++ ) {
+		const char *v = getenv( planEnvNames[i] );
+		if ( !v ) continue;
+		snprintf( out->store[i], sizeof( out->store[i] ), "%s", v );
+		out->values[i] = out->store[i];
+	}
+}
+
+/* the first PLAN_ENV_REPLAY names change simStep itself; the rest only
+ * change what the hop controller rolls, so recorded commands replay the
+ * same under them */
+#define PLAN_ENV_REPLAY 3
+
+void planEnvSignature( const planEnv *e, char *buf, int size ) {
+	int i, n = 0;
+	buf[0] = 0;
+	for ( i = 0; i < PLAN_ENV_REPLAY && planEnvNames[i] && n < size; i++ ) {
+		if ( !e->values[i] ) continue;
+		n += snprintf( buf + n, ( size_t )( size - n ), "%s%s=%s", n ? "," : "", planEnvNames[i], e->values[i] );
+	}
+	if ( n < size ) snprintf( buf + n, ( size_t )( size - n ), "%sg%d", n ? ";" : "", e->gravity );
+}
+
+/* plan arguments: the files a command reads, never the ones it writes */
+static int planEnvIsInput( int argc, char **argv, int i ) {
+	const char *a = argv[i];
+	size_t n = strlen( a );
+	struct stat st;
+	( void ) argc;
+	if ( i > 0 && ( !strcmp( argv[i - 1], "--out" ) || !strcmp( argv[i - 1], "--csv" ) ) ) return 0;
+	if ( !( ( n > 4 && !strcmp( a + n - 4, ".tas" ) ) || strstr( a, ".tas." ) ) ) return 0;
+	if ( n > 5 && !strcmp( a + n - 5, ".hops" ) ) return 0;
+	return !stat( a, &st ) && S_ISREG( st.st_mode );
+}
+
+int planEnvApply( int argc, char **argv, int gravity ) {
+	int i, k, bad = 0;
+	if ( getenv( "PUFFLING_ENV_ANY" ) && atoi( getenv( "PUFFLING_ENV_ANY" ) ) ) return 0;
+	for ( i = 1; i < argc; i++ ) {
+		planEnv e;
+		if ( !planEnvIsInput( argc, argv, i ) ) continue;
+		if ( !planEnvRead( argv[i], &e ) || !e.recorded ) continue;
+		if ( e.gravity != gravity ) {
+			fprintf( stderr, "puffling: %s was made at gravity %d; pass --gravity %d\n",
+				argv[i], e.gravity, e.gravity );
+			bad = 1;
+		}
+		for ( k = 0; planEnvNames[k]; k++ ) {
+			const char *now = getenv( planEnvNames[k] );
+			if ( e.values[k] && !now ) {
+				setenv( planEnvNames[k], e.values[k], 1 );
+				fprintf( stderr, "puffling: %s sets %s=%s\n", argv[i], planEnvNames[k], e.values[k] );
+			} else if ( e.values[k] && strcmp( now, e.values[k] ) ) {
+				fprintf( stderr, "puffling: %s was made with %s=%s, the process has %s\n",
+					argv[i], planEnvNames[k], e.values[k], now );
+				bad = 1;
+			} else if ( !e.values[k] && now ) {
+				fprintf( stderr, "puffling: %s was made without %s; unset it (the process has %s)\n",
+					argv[i], planEnvNames[k], now );
+				bad = 1;
+			}
+		}
+	}
+	if ( bad )
+		fprintf( stderr, "puffling: the plan's rules differ from the process; PUFFLING_ENV_ANY=1 replays it anyway\n" );
+	return bad;
+}
+
 void planFree( plan *p ) {
 	free( p->rows );
 	memset( p, 0, sizeof( *p ) );
@@ -190,6 +321,15 @@ static void planWritePrecision( const plan *p, const char *path, int exact ) {
 	if ( !f ) {
 		fprintf( stderr, "puffling: cannot write plan %s\n", path );
 		exit( 1 );
+	}
+	{
+		planEnv e;
+		int k;
+		planEnvCurrent( &e );
+		fprintf( f, "# puffling env v1\n" );
+		for ( k = 0; planEnvNames[k]; k++ )
+			if ( e.values[k] ) fprintf( f, "# env %s=%s\n", planEnvNames[k], e.values[k] );
+		if ( e.gravity != 800 ) fprintf( f, "# gravity %d\n", e.gravity );
 	}
 	if ( p->hasSpawnOverride ) {
 		/* the state the plan was searched from. The engine ignores this

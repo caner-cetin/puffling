@@ -199,7 +199,52 @@ static void testExactRoundTrip( void ) {
 	planFree( &p );
 	planFree( &q );
 }
+/* A written plan records the replay switches and gravity it was made
+ * under, and a file without the marker is a legacy plan. */
+static void testEnvHeader( void ) {
+	char path[] = "/tmp/puffling-env-XXXXXX";
+	int fd = mkstemp( path );
+	plan p = { 0 };
+	planEnv e;
+	char sig[256];
+	FILE *f;
+	TEST_ASSERT_TRUE( fd >= 0 );
+	close( fd );
+	setenv( "PUFFLING_RAMP_JUMP", "1", 1 );
+	setenv( "PUFFLING_POWERUPS", "1", 1 );
+	planGravity = 750;
+	planPush( &p, 2, 127, 0, 0, 1.0f, 0.0f, 0 );
+	planWriteExact( &p, path );
+	unsetenv( "PUFFLING_RAMP_JUMP" );
+	unsetenv( "PUFFLING_POWERUPS" );
+	planGravity = 800;
+	TEST_ASSERT_TRUE( planEnvRead( path, &e ) );
+	TEST_ASSERT_TRUE( e.recorded );
+	TEST_ASSERT_EQUAL_INT( 750, e.gravity );
+	TEST_ASSERT_EQUAL_STRING( "1", e.values[0] );   /* PUFFLING_POWERUPS */
+	TEST_ASSERT_EQUAL_STRING( "1", e.values[3] );   /* PUFFLING_RAMP_JUMP */
+	TEST_ASSERT_NULL( e.values[1] );
+	/* the archive key leaves the hop-controller switches out */
+	planEnvSignature( &e, sig, sizeof( sig ) );
+	TEST_ASSERT_EQUAL_STRING( "PUFFLING_POWERUPS=1;g750", sig );
+	{
+		/* the rows still parse; the header is comments */
+		plan q = planParse( path );
+		TEST_ASSERT_EQUAL_INT( 1, q.count );
+		planFree( &q );
+	}
+	f = fopen( path, "w" );
+	fprintf( f, "input 1 127 0 0 0 0\n" );
+	fclose( f );
+	TEST_ASSERT_TRUE( planEnvRead( path, &e ) );
+	TEST_ASSERT_FALSE( e.recorded );
+	TEST_ASSERT_EQUAL_INT( 800, e.gravity );
+	unlink( path );
+	planFree( &p );
+}
+
 void testPlan( void ) {
+	RUN_TEST( testEnvHeader );
 	RUN_TEST( testRampInterpolation );
 	RUN_TEST( testRowCommands );
 	RUN_TEST( testExactRoundTrip );
