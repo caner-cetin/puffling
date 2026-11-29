@@ -112,6 +112,24 @@ tas-sql query *args:
 tas-profile name *args:
     tools/profile.sh {{name}} {{args}}
 
+# Fixed-work A/B benchmark of two binaries: lattice --max-states 5000 and
+# tbeam width 256 x 1200 ticks on tatmt-s1, 5 alternating runs, median wall
+# and user time, plan hashes compared. Defaults to
+# build/bench/puffling-base vs build/bench/cand/puffling (both PGO off);
+# run `just bench-build` first. --platforms adds the swept platforms cache
+# check. Examples:
+# just bench
+# just bench -n 3 --platforms build/bench/puffling-base build/bench/cand/puffling
+bench *args:
+    tools/bench.sh {{args}}
+
+# Build the PGO-off benchmark pair for `just bench`: main's untouched
+# baseline binary plus a candidate build of this tree in build/bench/cand.
+bench-build:
+    tools/bench-baseline.sh main
+    cmake -S . -B build/bench/cand -DCMAKE_BUILD_TYPE=Release -DPUFFLING_PGO_PROFILE=
+    cmake --build build/bench/cand -j8 --target puffling
+
 # Collision-trace counters for one command (diagnostic build, PGO off):
 # counts CM_BoxTrace/CM_Trace calls, tree nodes, leaf visits, leaf brush and
 # surface entries, brush/patch tests and back-to-back repeated queries, then
@@ -121,6 +139,11 @@ tas-trace-stats *args:
     cmake -S . -B build/trace-stats -DCMAKE_BUILD_TYPE=Release -DPUFFLING_PGO_PROFILE= -DPUFFLING_TRACE_STATS=ON
     cmake --build build/trace-stats -j8 --target puffling
     PUFFLING_TRACE_STATS=1 build/trace-stats/puffling {{args}}
+
+# Build the untouched baseline binary for `just bench` from a git ref
+# (default main), PGO off, in a throwaway worktree.
+bench-baseline ref='main':
+    tools/bench-baseline.sh {{ref}}
 
 # Compare a sim plan against an engine run's per-command trace.
 tas-compare plan csv map='tatmt-s1': tas-sim
