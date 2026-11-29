@@ -26,6 +26,8 @@
 #include <sys/time.h>
 
 #include "optim.h"
+#include "prof.h"
+#include "archive.h"
 #include "par.h"
 #include "stitch.h"
 #include "cm_public.h"
@@ -63,6 +65,9 @@ typedef struct {
 	int tickCap, walkHop;
 	const optimGene *genes;
 	int n;
+	/* a merged plan's archived tail, replayed after the last hop */
+	const simCmd *suffix;
+	int suffixCount;
 	const simPlayer *cache;   /* cache[k]: the state before gene k */
 	const unsigned char *cacheFrag; /* fragile before gene k */
 	int teleportsAtRoot;
@@ -128,13 +133,26 @@ static int optimDone( const optimCfg *cfg, const simPlayer *p, int teleportsAtRo
 /* roll genes from index k (gene k replaced by *alt when alt != NULL),
  * starting at cache[k]. record != NULL stores the state before each gene;
  * out != NULL appends the rows. */
+static optimScore optimRollBody( const optimCtx *c, int k, const optimGene *alt,
+	int blen, float bdelta, int limitSteps, simPlayer *record, unsigned char *recordFrag, plan *out );
+
 static optimScore optimRoll( const optimCtx *c, int k, const optimGene *alt,
+	int blen, float bdelta, int limitSteps, simPlayer *record, unsigned char *recordFrag, plan *out ) {
+	optimScore sc;
+	PROF_ZONE( zone, "optim roll" );
+	sc = optimRollBody( c, k, alt, blen, bdelta, limitSteps, record, recordFrag, out );
+	PROF_END( zone );
+	return sc;
+}
+
+static optimScore optimRollBody( const optimCtx *c, int k, const optimGene *alt,
 	int blen, float bdelta, int limitSteps, simPlayer *record, unsigned char *recordFrag, plan *out ) {
 	optimScore sc;
 	simPlayer q = c->cache[k];
 	int g, frag = c->cacheFrag[k];
 	memset( &sc, 0, sizeof( sc ) );
-	for ( g = k; g < c->n + OPTIM_EXTRA_HOPS; g++ ) {
+	/* with a suffix the hop list does not grow: the tail finishes */
+	for ( g = k; g < c->n + ( c->suffix ? 0 : OPTIM_EXTRA_HOPS ); g++ ) {
 		optimGene shifted;
 		const optimGene *ge = ( g == k && alt ) ? alt : &c->genes[g < c->n ? g : c->n - 1];
 		if ( g > k && g < k + blen && g < c->n ) {
@@ -151,6 +169,17 @@ static optimScore optimRoll( const optimCtx *c, int k, const optimGene *alt,
 		hopGraphRollMode( c->w, c->refs, c->arc, c->refCount, c->look, &q, ge->off,
 			ge->side, ge->jump, cap, out, &tookOff );
 		frag |= simSnapFragile;
+		if ( c->suffix && g == c->n - 1 && !q.dead && !q.finished ) {
+			int s;
+			for ( s = 0; s < c->suffixCount && !q.dead && !q.finished; s++ ) {
+				simStep( c->w, &q, &c->suffix[s] );
+				if ( out ) planPushW( out, 1, c->suffix[s].forward, c->suffix[s].right, c->suffix[s].up,
+					c->suffix[s].yaw, c->suffix[s].pitch, c->suffix[s].attack, c->suffix[s].weapon );
+				if ( c->cfg->atTick > 0 && q.steps >= c->cfg->atTick ) break;
+				if ( c->cfg->atTick <= 0 && limitSteps > 0 && q.steps > limitSteps ) return sc;
+			}
+			frag |= simSnapFragile;
+		}
 		sc.fragile = frag;
 		if ( q.dead ) return sc;
 		if ( c->cfg->atTick > 0 && q.steps >= c->cfg->atTick ) {
@@ -229,7 +258,8 @@ static void optimRange( void *ctx, int tid, int from, int to ) {
 }
 
 static int optimLoadHops( const char *path, char *ruler, size_t rulerSize, float *look,
-	int *tickCap, int *walkHop, int *prefixTicks, optimGene **genes, int *n ) {
+	int *tickCap, int *walkHop, int *prefixTicks, optimGene **genes, int *n,
+	char *suffixPlan, size_t suffixSize, int *suffixCmd ) {
 	FILE *f = fopen( path, "r" );
 	char line[4096];
 	int cap = 0;
@@ -246,6 +276,13 @@ static int optimLoadHops( const char *path, char *ruler, size_t rulerSize, float
 		else if ( sscanf( line, "tick-cap %d", tickCap ) == 1 ) continue;
 		else if ( sscanf( line, "walk-hop %d", walkHop ) == 1 ) continue;
 		else if ( sscanf( line, "prefix-ticks %d", prefixTicks ) == 1 ) continue;
+		else if ( !strncmp( line, "suffix ", 7 ) ) {
+			char *sp = strrchr( line + 7, ' ' );
+			if ( sp && sscanf( sp + 1, "%d", suffixCmd ) == 1 ) {
+				*sp = 0;
+				snprintf( suffixPlan, suffixSize, "%s", line + 7 );
+			}
+		}
 		else if ( sscanf( line, "hop %f %d %d", &off, &side, &jump ) == 3 ) {
 			if ( *n == cap ) {
 				cap = cap ? cap * 2 : 64;
@@ -262,7 +299,7 @@ static int optimLoadHops( const char *path, char *ruler, size_t rulerSize, float
 }
 
 static void optimWriteHops( const char *path, const char *ruler, float look, int tickCap,
-	int walkHop, int prefixTicks, const optimGene *genes, int n ) {
+	int walkHop, int prefixTicks, const optimGene *genes, int n, const char *suffixPlan, int suffixCmd ) {
 	FILE *f = fopen( path, "w" );
 	int i;
 	if ( !f ) return;
@@ -270,12 +307,15 @@ static void optimWriteHops( const char *path, const char *ruler, float look, int
 		ruler, (double)(look), tickCap, walkHop, prefixTicks );
 	for ( i = 0; i < n; i++ )
 		fprintf( f, "hop %.9g %d %d\n", (double)(genes[i].off), genes[i].side, genes[i].jump );
+	if ( suffixPlan && suffixPlan[0] ) fprintf( f, "suffix %s %d\n", suffixPlan, suffixCmd );
 	fclose( f );
 }
 
 int runOptim( const simWorld *w, const char *planPath, const char *hopsPath,
 	const char *outPath, const optimCfg *cfg ) {
-	char ruler[4096];
+	char ruler[4096], suffixPlan[512] = "";
+	int suffixCmd = 0, suffixCount = 0;
+	simCmd *suffix = NULL;
 	float look = 420.0f;
 	int tickCap = 120, walkHop = 0, prefixTicks = 0, n = 0, i, t, rc = -1;
 	optimGene *genes = NULL, *mut = NULL;
@@ -301,7 +341,7 @@ int runOptim( const simWorld *w, const char *planPath, const char *hopsPath,
 	memset( &prefix, 0, sizeof( prefix ) );
 	memset( &out, 0, sizeof( out ) );
 	if ( !optimLoadHops( hopsPath, ruler, sizeof( ruler ), &look, &tickCap, &walkHop,
-		&prefixTicks, &genes, &n ) ) {
+		&prefixTicks, &genes, &n, suffixPlan, sizeof( suffixPlan ), &suffixCmd ) ) {
 		fprintf( stderr, "optim: cannot read the hop list %s\n", hopsPath );
 		return -1;
 	}
@@ -358,6 +398,12 @@ int runOptim( const simWorld *w, const char *planPath, const char *hopsPath,
 	ctx.walkHop = walkHop;
 	ctx.genes = genes;
 	ctx.n = n;
+	if ( suffixPlan[0] ) {
+		suffixCount = archiveLoadSuffix( suffixPlan, suffixCmd, &suffix );
+		ctx.suffix = suffix;
+		ctx.suffixCount = suffixCount;
+		printf( "optim: the plan ends on %s from command %d (%d commands)\n", suffixPlan, suffixCmd, suffixCount );
+	}
 	ctx.cache = cache;
 	ctx.cacheFrag = cacheFrag;
 	ctx.teleportsAtRoot = root.teleportCount;
@@ -441,7 +487,11 @@ int runOptim( const simWorld *w, const char *planPath, const char *hopsPath,
 		ctx.blockDelta = blockDelta;
 		ctx.score = score;
 		ctx.limitSteps = best.steps;
-		parRanges( pool, batch, optimRange, &ctx );
+		{
+			PROF_ZONE( zone, "optim round" );
+			parRanges( pool, batch, optimRange, &ctx );
+			PROF_END( zone );
+		}
 		tries += batch;
 		rounds++;
 		for ( i = 0; i < batch; i++ )
@@ -459,6 +509,8 @@ int runOptim( const simWorld *w, const char *planPath, const char *hopsPath,
 			if ( sc.used > n ) {
 				genes = realloc( genes, ( size_t )sc.used * sizeof( *genes ) );
 				for ( i = n; i < sc.used; i++ ) genes[i] = genes[n - 1];
+				/* The cache rebuild below reads genes through ctx too. */
+				ctx.genes = genes;
 				cache = realloc( cache, ( size_t )( sc.used + OPTIM_EXTRA_HOPS + 1 ) * sizeof( *cache ) );
 				cacheFrag = realloc( cacheFrag, ( size_t )( sc.used + OPTIM_EXTRA_HOPS + 1 ) );
 				ctx.cache = cache;
@@ -478,6 +530,7 @@ int runOptim( const simWorld *w, const char *planPath, const char *hopsPath,
 					( optimNowMs() - t0 ) / 1000.0, rounds, k, sc.t, (double)(sc.spd), sc.health,
 					sc.fragile ? ", fragile" : "" );
 			best = sc;
+			PROF_PLOT( "optim best", best.val );
 			fflush( stdout );
 		}
 	}
@@ -501,12 +554,13 @@ int runOptim( const simWorld *w, const char *planPath, const char *hopsPath,
 	{
 		char hp[4096];
 		snprintf( hp, sizeof( hp ), "%s.hops", outPath );
-		optimWriteHops( hp, ruler, look, tickCap, walkHop, prefixTicks, genes, n );
+		optimWriteHops( hp, ruler, look, tickCap, walkHop, prefixTicks, genes, n, suffixPlan, suffixCmd );
 	}
 	printf( "wrote %s (%d rows)\n", outPath, out.count );
 	rc = best.t;
 
 done:
+	free( suffix );
 	free( at );
 	free( mut );
 	free( score );

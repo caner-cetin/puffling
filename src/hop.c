@@ -10,6 +10,7 @@
  * seconds instead of tens of minutes. The ruler (demo line or hand
  * waypoints) supplies the heading reference; no recorded velocities
  * are used, so maps without demos work. */
+#include "prof.h"
 #include "search.h"
 #include "stitch.h"
 #include "cpmact.h"
@@ -277,7 +278,23 @@ static int hopSkimFace( const simWorld *w, const playerState_t *ps, float remain
 	return 1;
 }
 
+static int hopGraphRollModeBody( const simWorld *w, const refPoint *refs, const float *arc,
+	int refCount, float look, simPlayer *p, float offset, int sideForce,
+	int jumpMode, int tickCap, plan *out, int *tookOff );
+
+/* one zone per hop: every search's unit of work */
 int hopGraphRollMode( const simWorld *w, const refPoint *refs, const float *arc,
+	int refCount, float look, simPlayer *p, float offset, int sideForce,
+	int jumpMode, int tickCap, plan *out, int *tookOff ) {
+	int used;
+	PROF_ZONE( zone, "hop roll" );
+	used = hopGraphRollModeBody( w, refs, arc, refCount, look, p, offset, sideForce,
+		jumpMode, tickCap, out, tookOff );
+	PROF_END( zone );
+	return used;
+}
+
+static int hopGraphRollModeBody( const simWorld *w, const refPoint *refs, const float *arc,
 	int refCount, float look, simPlayer *p, float offset, int sideForce,
 	int jumpMode, int tickCap, plan *out, int *tookOff ) {
 	int t, air = 0, jumpedHere = 0, lastFireTick = -1000;

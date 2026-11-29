@@ -35,6 +35,10 @@ void simPlanInitPlayer( const simWorld *w, const plan *pl, simPlayer *p );
 void simRunPlan( const simWorld *w, const plan *pl, simPlayer *p,
 	simState6 **outStates, int *outCount, FILE *csv, int maxMs );
 
+/* The CSV's arc and cross columns project each row onto this line; with
+ * no line they stay empty. The caller keeps the arrays alive. */
+void simCsvRuler( const void *refs, const float *arc, int count );
+
 /* Replays the plan and aligns it with the engine's per-command trace
  * (defrag/tas-inputs.csv). Prints the same report `puffling compare` always
  * has and fills `out`; returns 1 when every engine row matched. */

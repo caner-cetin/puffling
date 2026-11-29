@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+#include "prof.h"
 #include "tbeam.h"
 #include "search.h"
 #include "cpmact.h"
@@ -751,7 +752,12 @@ int tbeamRun( const tbeamCfg *cfg, const simPlayer *start, plan *out, simPlayer 
 		int j, kc = 0, kept = 0, i;
 		tbRank *rank;
 		double bestLive = 1e18;
-		tbPoolRun( &pool_, cur, curCount );
+		{
+			PROF_ZONE( zone, "tbeam expand" );
+			tbPoolRun( &pool_, cur, curCount );
+			PROF_END( zone );
+		}
+		PROF_PLOT( "tbeam layer", curCount );
 
 		/* deterministic merge: parents in order; terminals leave */
 		for ( j = 0; j < curCount; j++ ) {

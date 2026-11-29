@@ -17,6 +17,8 @@
  * No random sampling and no seed: heading order, tie breaks and the nav
  * build are all deterministic, so two runs produce the same plan. */
 #include "lattice.h"
+#include "archive.h"
+#include "prof.h"
 #include "latticekey.h"
 #include "stitch.h"
 #include "search.h"
@@ -425,6 +427,16 @@ static double latticeHAt( const latticeHeur *H, float s, const simPlayer *p ) {
  * line gets an align gate further along and an off-axis first gate. */
 #define LATTICE_MAX_ROOTS 12
 
+float latticeSpeedSeen;
+float latticeSpeedUsed;
+
+static void latticeSeeSpeed( const simPlayer *p ) {
+	float v;
+	if ( p->dead ) return;
+	v = sqrtf( p->ps.velocity[0] * p->ps.velocity[0] + p->ps.velocity[1] * p->ps.velocity[1] );
+	if ( v > latticeSpeedSeen ) latticeSpeedSeen = v;
+}
+
 static simPlayer *latticeChildRoot;
 static plan *latticeChildPre;
 /* --windup-to: the launch lip the grounded windup runs to. Set from the
@@ -686,6 +698,8 @@ void latticeDefaults( latticeCfg *c ) {
 	c->walkHop = 0;
 	c->tickCap = 120;
 	c->prestart = qtrue;
+	c->mergePos = 24.0f;
+	c->mergeVel = 40.0f;
 	c->crashJunk = getenv( "PUFFLING_CRASHJUNK" ) != NULL;
 	c->skimModes = getenv( "PUFFLING_SKIMS" ) != NULL;
 	c->crashPrice = 0.0f;
@@ -714,6 +728,47 @@ void latticeDefaults( latticeCfg *c ) {
 	c->cutOffset = 0;
 	c->cutAir = qfalse;
 	c->firstJump = qfalse;
+}
+
+/* a merge test against the archive: replay the archived run's remaining
+ * commands from this state, open loop, and keep the cheapest finish */
+typedef struct {
+	const simWorld *w;
+	const simPlayer *child;
+	int64_t ng;           /* the child's search cost */
+	int elapsed;          /* its run ms so far */
+	int64_t bound;        /* the cost to beat (-1: none yet) */
+	int found, index, run;
+	int64_t cost;
+	int verified;
+} latticeMergeCtx;
+
+static int latticeMergeVisit( archive *a, int index, void *vctx ) {
+	latticeMergeCtx *m = vctx;
+	const archiveEntry *e = &a->e[index];
+	const simCmd *cmds;
+	int n, k, limit;
+	simPlayer q;
+	int64_t bound = m->found ? m->cost : m->bound;
+	if ( m->ng >= a->tried[index] ) return 0;
+	if ( bound >= 0 && m->ng + e->remain >= bound + 200 ) return 0;
+	a->tried[index] = m->ng;
+	n = archiveSuffix( a, index, &cmds );
+	q = *m->child;
+	limit = e->remain / simStepMs + 250;
+	for ( k = 0; k < n && k < limit && !q.finished && !q.dead; k++ ) simStep( m->w, &q, &cmds[k] );
+	m->verified++;
+	if ( q.finished && !q.dead ) {
+		int run = simRunTimeMs( &q );
+		int64_t cost = m->ng + ( run - m->elapsed );
+		if ( run > 0 && ( bound < 0 || cost < bound ) ) {
+			m->found = 1;
+			m->index = index;
+			m->run = run;
+			m->cost = cost;
+		}
+	}
+	return 0;
 }
 
 int runLattice( const simWorld *w, const char *ruler, const latticeCfg *cfg, plan *out ) {
@@ -765,7 +820,12 @@ int runLattice( const simWorld *w, const char *ruler, const latticeCfg *cfg, pla
 	uint8_t chainHops[LATTICE_MAX_CHAIN];
 	uint8_t chainJump[LATTICE_MAX_CHAIN];
 	int chainCount, ms, rc = -1;
+	archive arch;
+	int bestMerge = -1, mergeChecks = 0, mergeFinishes = 0;
 
+	memset( &arch, 0, sizeof( arch ) );
+	latticeSpeedSeen = 0.0f;
+	latticeSpeedUsed = cfg->hSpeed > 1.0f ? cfg->hSpeed : 1200.0f;
 	memset( &arena, 0, sizeof( arena ) );
 	memset( &heap, 0, sizeof( heap ) );
 	memset( &hash, 0, sizeof( hash ) );
@@ -926,12 +986,31 @@ int runLattice( const simWorld *w, const char *ruler, const latticeCfg *cfg, pla
 				plan childOut;
 				int run;
 				if ( !freopen( "/dev/null", "w", stdout ) ) _exit( 2 );
+				char childHops[128];
 				sub.windupFan = qfalse;
+				/* each child its own hop list: a shared path kept
+				 * whichever child exited last, and optim then re-rolled
+				 * another windup's hops from this one's prefix */
+				snprintf( childHops, sizeof( childHops ), "%s.hops", paths[k] );
+				if ( cfg->hopsOut ) sub.hopsOut = childHops;
 				latticeChildRoot = &roots[k];
 				latticeChildPre = &pres[k];
 				memset( &childOut, 0, sizeof( childOut ) );
 				run = runLattice( w, ruler, &sub, &childOut );
-				if ( run > 0 ) planWrite( &childOut, paths[k] );
+				/* exact floats: the parent re-rolls this file, and a
+				 * 4-decimal yaw can cross a view angle */
+				if ( run > 0 ) planWriteExact( &childOut, paths[k] );
+				{
+					/* the parent's latticeSpeedSeen covers every windup */
+					char sp[128];
+					FILE *sf;
+					snprintf( sp, sizeof( sp ), "%s.speed", paths[k] );
+					sf = fopen( sp, "w" );
+					if ( sf ) {
+						fprintf( sf, "%.9g %.9g\n", (double)(latticeSpeedSeen), (double)(latticeSpeedUsed) );
+						fclose( sf );
+					}
+				}
 				_exit( run > 0 ? 0 : 1 );
 			}
 		}
@@ -939,6 +1018,21 @@ int runLattice( const simWorld *w, const char *ruler, const latticeCfg *cfg, pla
 			int status = 0, t, run = -1, slams = 0;
 			float loss = 0.0f;
 			if ( pids[k] > 0 ) waitpid( pids[k], &status, 0 );
+			{
+				char sp[128];
+				FILE *sf;
+				float seen = 0.0f, used = 0.0f;
+				snprintf( sp, sizeof( sp ), "%s.speed", paths[k] );
+				sf = fopen( sp, "r" );
+				if ( sf ) {
+					if ( fscanf( sf, "%f %f", &seen, &used ) == 2 ) {
+						if ( seen > latticeSpeedSeen ) latticeSpeedSeen = seen;
+						if ( used > latticeSpeedUsed ) latticeSpeedUsed = used;
+					}
+					fclose( sf );
+				}
+				unlink( sp );
+			}
 			if ( pids[k] > 0 && WIFEXITED( status ) && WEXITSTATUS( status ) == 0 ) {
 				plan cp = planParse( paths[k] );
 				simPlayer q;
@@ -981,8 +1075,19 @@ int runLattice( const simWorld *w, const char *ruler, const latticeCfg *cfg, pla
 			}
 			planFree( &cp );
 			printf( "lattice: chose windup %d, run %d ms\n", bestK, bestRun );
+			if ( cfg->hopsOut ) {
+				char childHops[128];
+				snprintf( childHops, sizeof( childHops ), "%s.hops", paths[bestK] );
+				if ( rename( childHops, cfg->hopsOut ) != 0 )
+					fprintf( stderr, "lattice: cannot move the chosen hop list to %s\n", cfg->hopsOut );
+			}
 		}
-		for ( k = 0; k < rootCount; k++ ) unlink( paths[k] );
+		for ( k = 0; k < rootCount; k++ ) {
+			char childHops[128];
+			snprintf( childHops, sizeof( childHops ), "%s.hops", paths[k] );
+			unlink( childHops );
+			unlink( paths[k] );
+		}
 		rc = bestRun;
 		goto done;
 	}
@@ -1058,6 +1163,32 @@ int runLattice( const simWorld *w, const char *ruler, const latticeCfg *cfg, pla
 	H.total = arc[refCount - 1];
 	if ( curvBeta < 0.0f ) curvBetaGet();
 	H.vmax = cfg->hSpeed > 1.0f ? cfg->hSpeed : 1200.0f;
+	if ( cfg->recordMs > 0 && H.total > 0.0f ) {
+		/* the ruler over a known time is a pace someone already beat
+		 * the estimate with: an h-speed under it prunes toward a slower
+		 * run than the record. It only ever raises the h-speed. */
+		float pace = H.total / ( (float)(cfg->recordMs) / 1000.0f );
+		if ( H.vmax < pace ) {
+			if ( cfg->hSpeedAuto ) {
+				H.vmax = ceilf( pace * 1.1f / 100.0f ) * 100.0f;
+				printf( "lattice: h-speed raised to %.0f, the ruler at the %d ms pace is %.0f ups\n",
+					(double)(H.vmax), cfg->recordMs, (double)(pace) );
+			} else {
+				printf( "lattice: h-speed %.0f is under the ruler's %.0f ups at %d ms; use --h-speed auto or raise it\n",
+					(double)(H.vmax), (double)(pace), cfg->recordMs );
+			}
+		}
+	}
+	latticeSpeedUsed = H.vmax;
+	if ( cfg->archivePath ) {
+		if ( archiveLoad( w, cfg->archivePath, &arch ) < 0 )
+			printf( "lattice: no archive at %s\n", cfg->archivePath );
+		else {
+			archiveIndex( &arch, cfg->mergePos );
+			printf( "lattice: merge goals from %d archived states (within %.0f units, %.0f ups)\n",
+				arch.count, (double)(cfg->mergePos), (double)(cfg->mergeVel) );
+		}
+	}
 	printf( "lattice: heuristic %s, %.0f units, %.2f s to build\n",
 		H.nav ? "Recast field" : "ruler arc", (double)(H.total), ( nowMs() - buildMs ) / 1000.0 );
 
@@ -1095,6 +1226,7 @@ int runLattice( const simWorld *w, const char *ruler, const latticeCfg *cfg, pla
 		rn->inIncons = 0;
 		rn->key = rk;
 		rn->h = ( float )latticeHAt( &H, s, &root );
+		latticeSeeSpeed( &root );
 		hashPut( &hash, rn->key, rootNode );
 		pushNode( &heap, rn, rootNode, (double)(cfg->weight), &seq );
 	}
@@ -1164,6 +1296,7 @@ int runLattice( const simWorld *w, const char *ruler, const latticeCfg *cfg, pla
 			expansions++;
 			{
 				int k, taskCount = 0, sj, jmj;
+				PROF_ZONE( ez, "lattice expand" );
 				int jmHere = ( cfg->firstJump && n->parent == LATTICE_NO_NODE ) ? 1 : jmCount;
 				float fanLimit = 1e9f;
 				if ( cfg->fanSpeed > 0.0f ) {
@@ -1187,7 +1320,15 @@ int runLattice( const simWorld *w, const char *ruler, const latticeCfg *cfg, pla
 				rollCtx.from = &n->state;
 				rollCtx.taskCount = taskCount;
 				atomic_store( &rollCtx.next, 0 );
-				parRanges( rollPool, parThreads( rollPool ), latticeRollRange, &rollCtx );
+				{
+					/* the parallel part of an expansion; the merge below
+					 * runs on the main thread */
+					PROF_ZONE( rz, "lattice roll" );
+					parRanges( rollPool, parThreads( rollPool ), latticeRollRange, &rollCtx );
+					PROF_END( rz );
+				}
+				PROF_PLOT( "lattice open", heap.count );
+				PROF_PLOT( "lattice states", arena.count );
 				for ( k = 0; k < taskCount; k++ ) {
 					const latticeTask *t = &rollTasks[k];
 					int side = t->side, jumpMode = t->jumpMode, h;
@@ -1237,6 +1378,7 @@ int runLattice( const simWorld *w, const char *ruler, const latticeCfg *cfg, pla
 						 * is the clamped end of whichever segment is
 						 * nearest, and scored as progress it took the
 						 * kragle frontier off 89 into t6, t3 and the pit */
+						latticeSeeSpeed( child );
 						atGoal = !child->finished && latticeAtGoal( cfg, child );
 						if ( cfg->maxCross > 0.0f && cross > cfg->maxCross && !child->finished && !atGoal ) continue;
 						if ( s > frontierArc ) {
@@ -1260,6 +1402,7 @@ int runLattice( const simWorld *w, const char *ruler, const latticeCfg *cfg, pla
 							if ( run > 0 && ( bestCost < 0 || ng < bestCost ) ) {
 								best = run;
 								bestCost = ng;
+								bestMerge = -1;
 								bestParent = it.node;
 								bestHeading = i;
 								bestSide = side;
@@ -1271,6 +1414,36 @@ int runLattice( const simWorld *w, const char *ruler, const latticeCfg *cfg, pla
 										run, ( long long )ng, (double)(child->ps.origin[0]), (double)(child->ps.origin[1]), (double)(child->ps.origin[2]) );
 							}
 							break;
+						}
+						if ( arch.count && child->started && !child->dead ) {
+							latticeMergeCtx m;
+							memset( &m, 0, sizeof( m ) );
+							m.w = w;
+							m.child = child;
+							m.ng = ng;
+							m.elapsed = ( child->steps - child->startStep ) * simStepMs;
+							m.bound = bestCost;
+							{
+								PROF_ZONE( mz, "lattice merge" );
+								archiveNear( &arch, child, cfg->mergePos, cfg->mergeVel, latticeMergeVisit, &m );
+								PROF_END( mz );
+							}
+							mergeChecks += m.verified;
+							if ( m.found ) {
+								mergeFinishes++;
+								best = m.run;
+								bestCost = m.cost;
+								bestParent = it.node;
+								bestHeading = i;
+								bestSide = side;
+								bestHops = hc;
+								bestJumpMode = jumpMode;
+								bestMerge = m.index;
+								if ( firstMs < 0.0 ) firstMs = nowMs() - t0;
+								if ( traceLattice )
+									printf( "lattice: merge candidate %d ms into %s at command %d\n",
+										m.run, arch.e[m.index].plan, arch.e[m.index].cmd );
+							}
 						}
 						effBucket = latticeBucketAt( s, startArc, finishArc, bucket, midBucket, endBand );
 						ck = latticeKeyAt( s, cross, child, effBucket );
@@ -1308,9 +1481,12 @@ int runLattice( const simWorld *w, const char *ruler, const latticeCfg *cfg, pla
 						}
 					}
 				}
+				PROF_END( ez );
 			}
 		}
 
+		PROF_PLOT( "lattice best", best );
+		PROF_MESSAGE( "lattice: ARA* pass done" );
 		if ( best >= 0 ) {
 			if ( cfg->crashPrice > 0.0f )
 				printf( "lattice: eps %.2f, best %lld ms, cost %lld, %d states, %u expanded, %.2f s\n",
@@ -1358,6 +1534,7 @@ int runLattice( const simWorld *w, const char *ruler, const latticeCfg *cfg, pla
 		if ( frontierHeading < 0 || !getenv( "PUFFLING_LATTICE_FRONTIER" ) ) goto done;
 		/* write the plan to the frontier instead: same replay, no finish */
 		printf( "lattice: writing the frontier plan (PUFFLING_LATTICE_FRONTIER)\n" );
+		bestMerge = -1;
 		best = 0;
 		bestCost = 0;
 		bestParent = frontierParent;
@@ -1423,7 +1600,12 @@ int runLattice( const simWorld *w, const char *ruler, const latticeCfg *cfg, pla
 		float planLoss = 0.0f;
 		for ( i = 0; i < chainCount; i++ )
 			chosenOff[i] = offsets[chain[i]];
-		if ( cfg->reopt && chainCount > 0 && !frontierOnly ) {
+		if ( arch.count )
+			printf( "lattice: %d merge replays, %d improved the best%s\n", mergeChecks, mergeFinishes,
+				bestMerge >= 0 ? "; the plan ends on an archived run" : "" );
+		/* a merged plan's suffix was verified from this exact state: a
+		 * reoptimized heading would hand it another */
+		if ( cfg->reopt && chainCount > 0 && !frontierOnly && bestMerge < 0 ) {
 			/* deterministic per-edge 1-D coordinate descent on the heading
 			 * offset around the chosen value, re-rolling the suffix. The
 			 * objective is the search's: real time plus the slam price,
@@ -1500,6 +1682,23 @@ int runLattice( const simWorld *w, const char *ruler, const latticeCfg *cfg, pla
 			}
 			if ( p.finished ) break;
 		}
+		if ( bestMerge >= 0 && !frontierOnly && !p.finished ) {
+			/* the archived run's remaining commands, as the search
+			 * verified them from this state */
+			const simCmd *cmds;
+			int n = archiveSuffix( &arch, bestMerge, &cmds ), k;
+			for ( k = 0; k < n && !p.finished && !p.dead; k++ ) {
+				simStep( w, &p, &cmds[k] );
+				planPushW( out, 1, cmds[k].forward, cmds[k].right, cmds[k].up, cmds[k].yaw, cmds[k].pitch,
+					cmds[k].attack, cmds[k].weapon );
+				if ( simStepContact.hit && simStepContact.cls == SIM_CONTACT_WALL ) {
+					planSlams++;
+					planLoss += simStepContact.loss;
+				}
+			}
+			printf( "lattice: merged into %s at command %d (%d commands)\n",
+				arch.e[bestMerge].plan, arch.e[bestMerge].cmd, k );
+		}
 		ms = simRunTimeMs( &p );
 		if ( cfg->hopsOut ) {
 			/* the hop list `optim` mutates: the plan's first prefix-ticks
@@ -1519,6 +1718,9 @@ int runLattice( const simWorld *w, const char *ruler, const latticeCfg *cfg, pla
 					for ( hc = 0; hc < ( int )chainHops[i]; hc++ )
 						fprintf( hf, "hop %.9g %d %d\n", (double)(chosenOff[i]),
 							( int )chainSide[i], ( int )chainJump[i] );
+				/* optim replays these commands after the last hop */
+				if ( bestMerge >= 0 && !frontierOnly )
+					fprintf( hf, "suffix %s %d\n", arch.e[bestMerge].plan, arch.e[bestMerge].cmd );
 				fclose( hf );
 			}
 		}
@@ -1546,6 +1748,7 @@ int runLattice( const simWorld *w, const char *ruler, const latticeCfg *cfg, pla
 	}
 
 done:
+	archiveFree( &arch );
 	free( rollTasks );
 	free( rollHops );
 	for ( i = 0; i < LATTICE_MAX_ROOTS; i++ ) planFree( &pres[i] );

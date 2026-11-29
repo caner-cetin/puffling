@@ -21,6 +21,7 @@
 #include "stitch.h"
 #include "lattice.h"
 #include "optim.h"
+#include "scriptoptim.h"
 #include "tbeam.h"
 #include "simstate.h"
 #include "follow.h"
@@ -30,6 +31,8 @@
 #include "envelope.h"
 #include "launch.h"
 #include "arc.h"
+#include "planruler.h"
+#include "archive.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -50,7 +53,7 @@ static void cmdInfo( const simWorld *w ) {
  * Replays a plan and reports the collision contacts the pmove made, one
  * class per step. The old detector (pre/post horizontal speed) is scored
  * on the same replay, so the two can be compared event for event. */
-static int cmdContacts( const simWorld *w, const plan *pl, const char *rulerPath, int showAll ) {
+static int cmdContacts( const simWorld *w, const plan *pl, const char *rulerPath, int showAll, const char *csvPath ) {
 	static const char *names[SIM_CONTACT_CLASSES] = {
 		"none", "floor", "ceiling", "step", "entity", "wall", "graze"
 	};
@@ -63,7 +66,17 @@ static int cmdContacts( const simWorld *w, const plan *pl, const char *rulerPath
 	int oldCount = 0;
 	int blockers = 0;
 
+	FILE *csv = NULL;
 	memset( counts, 0, sizeof( counts ) );
+	if ( csvPath ) {
+		csv = fopen( csvPath, "w" );
+		if ( !csv ) {
+			fprintf( stderr, "puffling: cannot write %s\n", csvPath );
+			return 1;
+		}
+		/* every blocking contact, one row each, for the SQL queries */
+		fprintf( csv, "move,run,started,class,arc,x,y,z,nx,ny,nz,loss,closing,pre,post,pm,contents,surface\n" );
+	}
 	if ( rulerPath ) {
 		refCount = stitchLoadLine( rulerPath, w, &refs );
 		if ( refCount <= 0 ) {
@@ -91,6 +104,16 @@ static int cmdContacts( const simWorld *w, const plan *pl, const char *rulerPath
 			counts[simStepContact.cls]++;
 			if ( old ) oldCount++;
 			if ( refs ) a = stitchProjectLine( refs, arc, refCount, &seg, p.ps.origin, &cross );
+			if ( csv && simStepContact.hit )
+				fprintf( csv, "%d,%d,%d,%s,%.1f,%.1f,%.1f,%.1f,%.3f,%.3f,%.3f,%.1f,%.1f,%.1f,%.1f,%d,%u,%u\n",
+					p.steps, p.started ? ( p.steps - p.startStep ) * simStepMs : -1, p.started ? 1 : 0,
+					names[simStepContact.cls], (double)(a),
+					(double)(p.ps.origin[0]), (double)(p.ps.origin[1]), (double)(p.ps.origin[2]),
+					(double)(simStepContact.normal[0]), (double)(simStepContact.normal[1]), (double)(simStepContact.normal[2]),
+					(double)(simStepContact.loss), (double)(simStepContact.closing),
+					(double)(simStepContact.preSpeed), (double)(simStepContact.postSpeed),
+					simStepContact.pmTime, ( unsigned int )simStepContact.contents,
+					( unsigned int )simStepContact.surfaceFlags );
 			if ( simStepContact.hit && ( showAll || simStepContact.cls == SIM_CONTACT_WALL
 				|| simStepContact.cls == SIM_CONTACT_ENTITY ) ) {
 				printf( "  %-7s move %4d t %5d%s%s arc %6.0f at %.0f %.0f %.0f  n (%.2f %.2f %.2f) loss %5.0f closing %5.0f  speed %4.0f -> %4.0f  pm %3d contents %08x surf %04x%s%s\n",
@@ -131,6 +154,7 @@ static int cmdContacts( const simWorld *w, const plan *pl, const char *rulerPath
 	else
 		printf( "  run did not finish (started %d finished %d dead %d)\n",
 			p.started, p.finished, p.dead );
+	if ( csv ) fclose( csv );
 	free( refs );
 	free( arc );
 	return 0;
@@ -141,14 +165,18 @@ int main( int argc, char **argv ) {
 	simWorld w;
 	plan pl;
 
-	/* the gate takes its course by id and finds its own BSP and plan */
-	if ( argc >= 2 && !strcmp( argv[1], "gate" ) )
-		return gateMain( argc, argv );
-
 	/* gravity is a property of the world, so select it before loading */
 	for ( int pi = 1; pi + 1 < argc; pi++ ) {
 		if ( !strcmp( argv[pi], "--gravity" ) ) simSetGravity( atoi( argv[pi + 1] ) );
 	}
+	planGravity = simGravity;
+	/* a plan carries the switches it was made under; set them before
+	 * anything reads them, the gate included */
+	if ( planEnvApply( argc, argv, simGravity ) ) return 2;
+
+	/* the gate takes its course by id and finds its own BSP and plan */
+	if ( argc >= 2 && !strcmp( argv[1], "gate" ) )
+		return gateMain( argc, argv );
 
 	if ( argc < 3 ) {
 		fprintf( stderr,
@@ -166,15 +194,19 @@ int main( int argc, char **argv ) {
 			"  puffling arc <bsp> --prefix plan.tas --prefix-ticks N [--prefix-weapon WP --prefix-weapon-from T] --yaw Y [--policies --jump-ticks N --jump2-ticks N --require-double --csv F] [--box x0 x1 y0 y1 z0 z1] [--out full-plan.tas]\n"
 			"  puffling windup <bsp> --gate x y --to x y [--width N] [--ticks N] [--full] [--out plan.tas]\n"
 			"  puffling windspeed <bsp> <plan> --lip x y [--cp N] [--pop N] [--iters N] [--method cem|cmaes|nlopt] [--out plan]\n"
+			"  puffling ruler <bsp> [--out R] [--loose] [--raw-out R] | --from-plan plan.tas [--sample-ms 64] [--with-spawn] [--out R]\n"
 			"  puffling probe <bsp> <x> <y> [z]\n"
 			"  puffling brushes <bsp> <x0> <y0> <z0> <x1> <y1> <z1>\n"
 			"  puffling trace <bsp> <x0> <y0> <z0> <x1> <y1> <z1>\n"
-			"  puffling rollout <bsp> <plan.tas> [--csv FILE] [--max-ms N]\n"
+			"  puffling rollout <bsp> <plan.tas> [--csv FILE] [--ruler R] [--max-ms N]\n"
 			"  puffling state <bsp> <plan.tas>\n"
-			"  puffling contacts <bsp> <plan.tas> [--ruler R] [--all]\n"
+			"  puffling contacts <bsp> <plan.tas> [--ruler R] [--all] [--csv FILE]\n"
 			"  puffling compare <bsp> <plan.tas> <engine-tas-inputs.csv> [--tolerance U]\n"
-			"  puffling lattice <bsp> [--ruler R] [--time S] [--out plan.tas] [--epsilon E] [--h-speed V] [--bucket B] [--headings N] [--sides] [--tick-cap N] [--walk-hop N] [--max-states N] [--look U] [--no-prestart] [--windup-to x y] [--windup-loop x,y;x,y;... [--windup-ticks N] [--windup-width N] [--windup-bands N]] [--fan] [--corner-windup] [--windup K] [--prefix plan --cut-from A --cut-step S [--cut-tick N] [--cut-air] [--cut-offset N] [--first-jump]] [--coarse U] [--pads] [--no-nav] [--max-cross U] [--goal-box x0 x1 y0 y1 z0 z1] [--goal-rl] [--goal-ammo N] [--goal-speed V] [--goal-health N] [--stall S] [--fan-speed V] [--max-launch-speed V] [--crashjunk] [--crash-price MS] [--crash-loss MS_PER_UPS] [--skims]\n"
+			"  puffling lattice <bsp> [--ruler R] [--time S] [--out plan.tas] [--epsilon E] [--h-speed V|auto] [--record-ms MS] [--bucket B] [--headings N] [--sides] [--tick-cap N] [--walk-hop N] [--max-states N] [--look U] [--no-prestart] [--windup-to x y] [--windup-loop x,y;x,y;... [--windup-ticks N] [--windup-width N] [--windup-bands N]] [--fan] [--corner-windup] [--windup K] [--prefix plan --cut-from A --cut-step S [--cut-tick N] [--cut-air] [--cut-offset N] [--first-jump]] [--coarse U] [--pads] [--no-nav] [--max-cross U] [--goal-box x0 x1 y0 y1 z0 z1] [--goal-rl] [--goal-ammo N] [--goal-speed V] [--goal-health N] [--stall S] [--fan-speed V] [--max-launch-speed V] [--crashjunk] [--crash-price MS] [--crash-loss MS_PER_UPS] [--skims] [--archive F|auto [--merge-pos U] [--merge-vel V]]\n"
+			"  puffling archive <bsp> add <plan.tas>... [--archive F] [--every N]\n"
+			"  puffling archive <bsp> list [--archive F] [--near x y r] [--min-speed V] [--top N]\n"
 			"  puffling optim <bsp> --plan plan.tas [--hops plan.tas.hops] [--out out.tas] [--time S] [--rounds N] [--batch N] [--seed N] [--from-hop K] [--to-hop K] [--min-health H] [--goal-box x0 x1 y0 y1 z0 z1] [--goal-speed V] [--goal-health N] [--goal-ammo N] [--at-tick T] [--to-teleport] [--max-cross U] [--max-drop U] [--floor-depth U] [--skim]\n"
+			"  puffling scriptoptim <bsp> --plan P --out P [--from-tick N --to-tick N --time S --iterations N --seed N] [--goal-box x0 x1 y0 y1 z0 z1 --goal-speed V --exit-yaw Y]\n"
 			"  puffling tbeam <bsp> --ruler R [--spawn x y z yaw] [--spawn-vel vx vy vz] [--spawn-jump ms] [--spawn-started step] [--dump-arc A N DIR] [--width N] [--ticks N] [--cross-weight MS] [--cross-deadzone U] [--reject-hurt] [--out plan.tas]\n"
 			"  puffling stitch <bsp> --refs R [--window N] [--from x y z vx vy vz yaw | --from-state FILE] [--out plan.tas]\n"
 			"  puffling follow <bsp> --refs LINE [--refs LINE ...] [--from x y z vx vy vz yaw | --from-state FILE] [--gravity N]\n"
@@ -183,6 +215,10 @@ int main( int argc, char **argv ) {
 		return 1;
 	}
 	simLoadWorld( &w, argv[2] );
+	if ( !strcmp( argv[1], "archive" ) )
+		return archiveMain( &w, argc, argv );
+	if ( !strcmp( argv[1], "scriptoptim" ) )
+		return scriptOptimMain( &w, argc, argv );
 
 	if ( !strcmp( argv[1], "info" ) ) {
 		cmdInfo( &w );
@@ -745,8 +781,8 @@ int main( int argc, char **argv ) {
 		return rc;
 	}
 	if ( !strcmp( argv[1], "ruler" ) ) {
-		const char *outPath = "build/plans/ruler.txt", *rawPath = NULL;
-		int i, loose = 0;
+		const char *outPath = "build/plans/ruler.txt", *rawPath = NULL, *fromPlan = NULL;
+		int i, loose = 0, sampleMs = 64, withSpawn = 0;
 		if ( argc < 3 ) {
 			fprintf( stderr, "ruler needs the bsp\n" );
 			return 1;
@@ -755,7 +791,16 @@ int main( int argc, char **argv ) {
 			if ( !strcmp( argv[i], "--out" ) && i + 1 < argc ) outPath = argv[++i];
 			else if ( !strcmp( argv[i], "--raw-out" ) && i + 1 < argc ) rawPath = argv[++i];
 			else if ( !strcmp( argv[i], "--loose" ) ) loose = 1;
+			else if ( !strcmp( argv[i], "--from-plan" ) && i + 1 < argc ) fromPlan = argv[++i];
+			else if ( !strcmp( argv[i], "--sample-ms" ) && i + 1 < argc ) sampleMs = atoi( argv[++i] );
+			else if ( !strcmp( argv[i], "--with-spawn" ) ) withSpawn = 1;
+			else {
+				fprintf( stderr, "ruler: unknown option %s\n", argv[i] );
+				return 2;
+			}
 		}
+		if ( fromPlan )
+			return rulerFromPlan( &w, fromPlan, outPath, sampleMs, withSpawn ) == 0 ? 0 : 1;
 		return rulerGenerate( &w, outPath, 48.0f, rawPath, loose ) == 0 ? 0 : 1;
 	}
 	if ( !strcmp( argv[1], "lattice" ) ) {
@@ -832,7 +877,21 @@ int main( int argc, char **argv ) {
 			}
 			else if ( !strcmp( argv[i], "--weight" ) && i + 1 < argc ) cfg.weight = (float)(atof( argv[++i] ));
 			else if ( !strcmp( argv[i], "--epsilon" ) && i + 1 < argc ) cfg.weight = (float)(atof( argv[++i] ));
-			else if ( !strcmp( argv[i], "--h-speed" ) && i + 1 < argc ) cfg.hSpeed = (float)(atof( argv[++i] ));
+			else if ( !strcmp( argv[i], "--h-speed" ) && i + 1 < argc ) {
+				/* the last --h-speed wins, so a script's default can be overridden */
+				if ( !strcmp( argv[++i], "auto" ) ) cfg.hSpeedAuto = qtrue;
+				else { cfg.hSpeed = (float)(atof( argv[i] )); cfg.hSpeedAuto = qfalse; }
+			}
+			else if ( !strcmp( argv[i], "--record-ms" ) && i + 1 < argc ) cfg.recordMs = atoi( argv[++i] );
+			else if ( !strcmp( argv[i], "--archive" ) && i + 1 < argc ) {
+				static char archBuf[512];
+				if ( !strcmp( argv[++i], "auto" ) ) {
+					archiveDefaultPath( &w, archBuf, sizeof( archBuf ) );
+					cfg.archivePath = archBuf;
+				} else cfg.archivePath = argv[i];
+			}
+			else if ( !strcmp( argv[i], "--merge-pos" ) && i + 1 < argc ) cfg.mergePos = (float)(atof( argv[++i] ));
+			else if ( !strcmp( argv[i], "--merge-vel" ) && i + 1 < argc ) cfg.mergeVel = (float)(atof( argv[++i] ));
 			else if ( !strcmp( argv[i], "--sides" ) ) cfg.sides = qtrue;
 			else if ( !strcmp( argv[i], "--bucket" ) && i + 1 < argc ) cfg.bucket = (float)(atof( argv[++i] ));
 			else if ( !strcmp( argv[i], "--mid-bucket" ) && i + 1 < argc ) cfg.midBucket = (float)(atof( argv[++i] ));
@@ -862,6 +921,28 @@ int main( int argc, char **argv ) {
 			cfg.rulerPath = ruler;
 		}
 		ms = runLattice( &w, ruler, &cfg, &out );
+		{
+			/* --h-speed auto: the h-speed must stay above every state
+			 * the search makes, or the estimate is pessimistic exactly
+			 * where the run is fastest. Rerun above the fastest seen
+			 * until none outruns it; the search is deterministic, so
+			 * each pass is a fair comparison. */
+			int pass;
+			for ( pass = 0; cfg.hSpeedAuto && pass < 4 && latticeSpeedSeen > latticeSpeedUsed; pass++ ) {
+				float next = ceilf( latticeSpeedSeen * 1.1f / 100.0f ) * 100.0f;
+				printf( "lattice: a state reached %.0f ups over h-speed %.0f; searching again at %.0f\n",
+					(double)(latticeSpeedSeen), (double)(latticeSpeedUsed), (double)(next) );
+				cfg.hSpeed = next;
+				planFree( &out );
+				memset( &out, 0, sizeof( out ) );
+				ms = runLattice( &w, ruler, &cfg, &out );
+			}
+			printf( "lattice: fastest state %.0f ups, h-speed %.0f\n",
+				(double)(latticeSpeedSeen), (double)(latticeSpeedUsed) );
+			if ( latticeSpeedSeen > latticeSpeedUsed )
+				printf( "lattice: the h-speed is under the search's own speed; use --h-speed auto or at least %.0f\n",
+					(double)(ceilf( latticeSpeedSeen * 1.1f / 100.0f ) * 100.0f) );
+		}
 		if ( ms >= 0 ) {
 			/* round-trip floats: planWrite's 4-decimal yaw can cross a
 			 * 16-bit view angle, and the continuous strafe yaws then
@@ -1430,7 +1511,7 @@ int main( int argc, char **argv ) {
 		return ms >= 0 ? 0 : 1;
 	}
 	if ( !strcmp( argv[1], "contacts" ) ) {
-		const char *ruler = NULL;
+		const char *ruler = NULL, *csvPath = NULL;
 		int i, showAll = 0;
 		if ( argc < 4 ) {
 			fprintf( stderr, "contacts needs the bsp and a plan file\n" );
@@ -1439,10 +1520,11 @@ int main( int argc, char **argv ) {
 		for ( i = 4; i < argc; i++ ) {
 			if ( !strcmp( argv[i], "--ruler" ) && i + 1 < argc ) ruler = argv[++i];
 			else if ( !strcmp( argv[i], "--all" ) ) showAll = 1;
+			else if ( !strcmp( argv[i], "--csv" ) && i + 1 < argc ) csvPath = argv[++i];
 		}
 		pl = planParse( argv[3] );
 		{
-			int rc = cmdContacts( &w, &pl, ruler, showAll );
+			int rc = cmdContacts( &w, &pl, ruler, showAll, csvPath );
 			planFree( &pl );
 			return rc;
 		}
@@ -1470,8 +1552,10 @@ int main( int argc, char **argv ) {
 	if ( !strcmp( argv[1], "rollout" ) || !strcmp( argv[1], "compare" ) ) {
 		simPlayer p;
 		FILE *csv = NULL;
-		int i, maxMs = 0;
-		const char *csvPath = NULL;
+		int i, maxMs = 0, refCount = 0;
+		const char *csvPath = NULL, *rulerPath = NULL;
+		refPoint *refs = NULL;
+		float *arcs = NULL;
 
 		if ( argc < 4 ) {
 			fprintf( stderr, "rollout needs a plan file\n" );
@@ -1481,8 +1565,18 @@ int main( int argc, char **argv ) {
 			if ( !strcmp( argv[i], "--csv" ) && i + 1 < argc ) csvPath = argv[++i];
 			else if ( !strcmp( argv[i], "--max-ms" ) && i + 1 < argc ) maxMs = atoi( argv[++i] );
 			else if ( !strcmp( argv[i], "--tolerance" ) && i + 1 < argc ) simCompareTolerance = ( float ) atof( argv[++i] );
+			else if ( !strcmp( argv[i], "--ruler" ) && i + 1 < argc ) rulerPath = argv[++i];
 		}
 		pl = planParse( argv[3] );
+		if ( rulerPath ) {
+			refCount = stitchLoadLine( rulerPath, &w, &refs );
+			if ( refCount <= 0 ) {
+				fprintf( stderr, "puffling: cannot load ruler %s\n", rulerPath );
+				return 1;
+			}
+			arcs = stitchBuildArc( refs, refCount );
+			simCsvRuler( refs, arcs, refCount );
+		}
 		if ( csvPath ) {
 			csv = fopen( csvPath, "w" );
 			if ( !csv ) {
@@ -1493,6 +1587,9 @@ int main( int argc, char **argv ) {
 		simPlanInitPlayer( &w, &pl, &p );
 		simRunPlan( &w, &pl, &p, NULL, NULL, csv, maxMs );
 		if ( csv ) fclose( csv );
+		simCsvRuler( NULL, NULL, 0 );
+		free( refs );
+		free( arcs );
 		printf( "rolled %d moves (%d ms): pos %.2f %.2f %.2f speed %.2f started %d finished %d dead %d\n",
 			p.steps, p.steps * simStepMs, (double)(p.ps.origin[0]), (double)(p.ps.origin[1]), (double)(p.ps.origin[2]),
 			(double)(simXY( &p.ps )), p.started, p.finished, p.dead );

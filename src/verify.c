@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "verify.h"
+#include "stitch.h"
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
@@ -38,14 +39,27 @@ static void capture( simState6 *s, const simPlayer *p ) {
 	s->vz = p->ps.velocity[2];
 }
 
+static const refPoint *csvRefs;
+static const float *csvArc;
+static int csvRefCount;
+
+void simCsvRuler( const void *refs, const float *arc, int count ) {
+	csvRefs = refs;
+	csvArc = arc;
+	csvRefCount = count;
+}
+
 void simRunPlan( const simWorld *w, const plan *pl, simPlayer *p,
 	simState6 **outStates, int *outCount, FILE *csv, int maxMs ) {
 	simState6 *states;
-	int count = 0, cap = 4096, i, t;
+	int count = 0, cap = 4096, i, t, seg = 0;
 	states = malloc( (unsigned long)(cap) * sizeof( *states ) );
 	capture( &states[count++], p );
 	if ( csv )
-		fprintf( csv, "time,row,x,y,z,vx,vy,vz,forward,right,jump,yaw,health\n" );
+		/* run is ms from the start line (empty before it), arc and cross
+		 * the position along --ruler: the columns the SQL queries join on */
+		fprintf( csv, "time,row,x,y,z,vx,vy,vz,forward,right,jump,yaw,health,ammo,weaponTime,"
+			"run,started,finished,speed,grounded,arc,cross\n" );
 	for ( i = 0; i < pl->count; i++ ) {
 		const planRow *r = &pl->rows[i];
 		for ( t = 0; t < r->ticks; t++ ) {
@@ -59,10 +73,25 @@ void simRunPlan( const simWorld *w, const plan *pl, simPlayer *p,
 			}
 			capture( &states[count], p );
 			if ( csv )
-				fprintf( csv, "%d,%d,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%d,%d,%d,%.3f,%d\n",
+				fprintf( csv, "%d,%d,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%d,%d,%d,%.3f,%d,%d,%d",
 					count * simStepMs, i, (double)(states[count].x), (double)(states[count].y), (double)(states[count].z),
 					(double)(states[count].vx), (double)(states[count].vy), (double)(states[count].vz),
-					cmd.forward, cmd.right, cmd.up, (double)(cmd.yaw), p->ps.stats[STAT_HEALTH] );
+					cmd.forward, cmd.right, cmd.up, (double)(cmd.yaw), p->ps.stats[STAT_HEALTH],
+					p->ps.ammo[WP_ROCKET_LAUNCHER], p->ps.weaponTime );
+			if ( csv ) {
+				float spd = sqrtf( p->ps.velocity[0] * p->ps.velocity[0] + p->ps.velocity[1] * p->ps.velocity[1] );
+				if ( p->started ) fprintf( csv, ",%d", ( p->steps - p->startStep ) * simStepMs );
+				else fprintf( csv, "," );
+				fprintf( csv, ",%d,%d,%.2f,%d", p->started ? 1 : 0, p->finished ? 1 : 0, (double)(spd),
+					simGrounded( &p->ps ) ? 1 : 0 );
+				if ( csvRefs ) {
+					float cross = 0.0f;
+					float a = stitchProjectLine( csvRefs, csvArc, csvRefCount, &seg, p->ps.origin, &cross );
+					fprintf( csv, ",%.1f,%.1f\n", (double)(a), (double)(cross) );
+				} else {
+					fprintf( csv, ",,\n" );
+				}
+			}
 			count++;
 		}
 		if ( p->dead ) break;

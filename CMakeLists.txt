@@ -91,8 +91,11 @@ add_executable(puffling
 	src/hop.c
 	src/lattice.c
 	src/optim.c
+	src/scriptoptim.c
 	src/tbeam.c
 	src/ruler.c
+	src/planruler.c
+	src/archive.c
 	src/view.c
 	src/navgeom.c
 	src/envelope.c
@@ -215,6 +218,24 @@ if(PUFFLING_SIM_CPU_FLAGS)
 		src/bg_slidemove_cpm.c
 		APPEND PROPERTY COMPILE_OPTIONS "${PUFFLING_SIM_CPU_FLAGS}")
 	message(STATUS "puffling: simulator sources build for the host CPU (${PUFFLING_SIM_CPU_FLAGS})")
+endif()
+
+# The profile build (`just tas-profile`): Tracy zones around hop rolls,
+# lattice expansions, optim rolls and merges, for tracy-capture and
+# tracy-csvexport. The client library is Homebrew's (brew install tracy),
+# the same version as its capture tools. Off by default: the default
+# binary has no Tracy code.
+option(PUFFLING_TRACY "Tracy zones in the puffling binary" OFF)
+option(PUFFLING_TRACY_HOT "Tracy zones in per-move code (simStep) too" OFF)
+if(PUFFLING_TRACY)
+	find_package(Threads REQUIRED)
+	find_package(Tracy CONFIG REQUIRED HINTS /opt/homebrew/lib/cmake/Tracy)
+	target_link_libraries(puffling PRIVATE Tracy::TracyClient)
+	target_compile_definitions(puffling PRIVATE PUFFLING_TRACY=1)
+	if(PUFFLING_TRACY_HOT)
+		target_compile_definitions(puffling PRIVATE PUFFLING_TRACY_HOT=1)
+	endif()
+	message(STATUS "puffling: Tracy zones on (hot zones: ${PUFFLING_TRACY_HOT})")
 endif()
 
 find_package(NLopt QUIET)

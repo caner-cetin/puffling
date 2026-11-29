@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+#include "prof.h"
 #include "par.h"
 #include <pthread.h>
 #include <stdlib.h>
@@ -42,6 +43,13 @@ static void *parWorkerMain( void *arg ) {
 	int seen = 0;
 	if ( w->tid > 0 )
 		cmStamp = w->tid << 28;
+#ifdef PUFFLING_TRACY
+	{
+		static const char *names[] = { "par 0", "par 1", "par 2", "par 3", "par 4", "par 5", "par 6", "par 7",
+			"par 8", "par 9", "par 10", "par 11", "par 12", "par 13", "par 14", "par 15" };
+		PROF_THREAD( names[w->tid & 15] );
+	}
+#endif
 	for ( ;; ) {
 		parRangeFn fn;
 		void *ctx;

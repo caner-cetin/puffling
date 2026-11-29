@@ -15,6 +15,12 @@ typedef struct {
 	float weight;        /* initial ARA* heuristic inflation; 1.0 is plain A* */
 	float look;          /* aim lookahead along the ruler, units */
 	float hSpeed;        /* speed the distance heuristic is divided by */
+	qboolean hSpeedAuto; /* --h-speed auto: main reruns the search above
+	                      * the fastest state it saw (latticeSpeedSeen) */
+	int recordMs;        /* a known run time: an h-speed below the ruler
+	                      * over it overestimates even a human's pace.
+	                      * Raises the h-speed in auto mode, warns
+	                      * otherwise; never lowers it (0 = off) */
 	float bucket;        /* bucket scale; 0.5 is twice as fine, 2.0 half */
 	float midBucket;     /* coarse bucket scale in the middle (0 = use bucket) */
 	float endBand;       /* arc distance from start/finish using fine bucket */
@@ -91,9 +97,24 @@ typedef struct {
 	qboolean cutAir;     /* cut on the first airborne tick past each arc
 	                      * instead of waiting for a landing */
 	qboolean firstJump;  /* the root's first edge must jump, never ride */
+	const char *archivePath; /* merge goals: a state within mergePos and
+	                      * mergeVel of an archived run's state replays that
+	                      * run's remaining commands, and a verified finish
+	                      * counts like any other (NULL = off) */
+	float mergePos;      /* units, xy and z (default 24) */
+	float mergeVel;      /* ups, velocity difference (default 40) */
 } latticeCfg;
 
 void latticeDefaults( latticeCfg *c );
+
+/* The fastest horizontal speed of any state the last runLattice made,
+ * windups and fan children included. The heuristic divides the
+ * remaining distance by hSpeed, so a state faster than hSpeed means the
+ * estimate was pessimistic there and the search pruned toward that
+ * pace. It is not a cap on the runner. */
+extern float latticeSpeedSeen;
+/* the h-speed the last runLattice used, after --record-ms */
+extern float latticeSpeedUsed;
 
 /* Runs the search and appends the windup (when enabled) and the winning
  * hops to `out`. Returns the DeFRaG run in ms, -1 when no run finished. */
