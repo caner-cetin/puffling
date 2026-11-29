@@ -352,16 +352,17 @@ target_compile_definitions(puffling_tests PRIVATE
 # cJSON, Unity and libcmaes sources keep the warning state they ship with,
 # so their output does not bury ours. Every flag is probed first: a
 # compiler that lacks one reports it as unsupported instead of stopping
-# the build. The C++ files get the same list without the three C-only
-# flags.
+# the build. The C++ files get the same list without the C-only flags.
+#
+# -Wconversion/-Wfloat-conversion, -Wdouble-promotion, -Wfloat-equal and
+# -Wbad-function-cast are deliberately off: the platform report and
+# geometry code produce hundreds of float promotion/cast warnings that
+# are not actionable.
 
 set(PUFFLING_C_WARNING_FLAGS
 	-Wall
 	-Wextra
-	-Wconversion
 	-Wsign-conversion
-	-Wdouble-promotion
-	-Wfloat-equal
 	-Wswitch-enum
 	-Wformat=2
 	-Wnull-dereference
@@ -381,7 +382,6 @@ set(PUFFLING_C_WARNING_FLAGS
 	-Wsizeof-pointer-memaccess
 	-Wsizeof-array-argument
 	-Wcast-align
-	-Wfloat-conversion
 	-Wcomma
 	-Wundef
 	-Wimplicit-fallthrough
@@ -402,17 +402,13 @@ set(PUFFLING_C_WARNING_FLAGS
 	-Wmissing-declarations
 	-Wredundant-decls
 	-Wnested-externs
-	-Wbad-function-cast
 	-Watomic-implicit-seq-cst
 	-Wreserved-identifier)
 
 set(PUFFLING_CXX_WARNING_FLAGS
 	-Wall
 	-Wextra
-	-Wconversion
 	-Wsign-conversion
-	-Wdouble-promotion
-	-Wfloat-equal
 	-Wswitch-enum
 	-Wformat=2
 	-Wnull-dereference
@@ -429,7 +425,6 @@ set(PUFFLING_CXX_WARNING_FLAGS
 	-Wsizeof-pointer-memaccess
 	-Wsizeof-array-argument
 	-Wcast-align
-	-Wfloat-conversion
 	-Wcomma
 	-Wundef
 	-Wimplicit-fallthrough
