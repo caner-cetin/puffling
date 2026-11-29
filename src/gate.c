@@ -846,14 +846,17 @@ static void addNullableString( cJSON *obj, const char *name, const char *value )
 
 static const char *contactName( int cls ) {
 	switch ( cls ) {
+	case SIM_CONTACT_NONE: return "none";
 	case SIM_CONTACT_FLOOR: return "floor";
 	case SIM_CONTACT_CEILING: return "ceiling";
 	case SIM_CONTACT_STEP: return "step";
 	case SIM_CONTACT_ENTITY: return "entity";
 	case SIM_CONTACT_WALL: return "wall";
 	case SIM_CONTACT_GRAZE: return "graze";
-	default: return "none";
 	}
+	/* every simContactClass value returned above; the caller walks exactly
+	 * 1..SIM_CONTACT_CLASSES - 1, so no other value can arrive. */
+	__builtin_unreachable();
 }
 
 static void writeResult( const gateResult *r, const char *outPath ) {

@@ -687,10 +687,18 @@ static int stitchBody( const simWorld *w, const stitchCfg *cfg, const simPlayer 
 		}
 		refs[refCount++] = ext;
 	}
+	/* the other ruler users reject an empty line before indexing it; this
+	 * chase used to read arc[-1] when the file held no valid points. */
+	if ( refCount <= 0 ) {
+		fprintf( stderr, "stitch: no reference points in %s\n", cfg->refPath );
+		return -1;
+	}
+	__builtin_assume( refCount > 0 );
 	printf( "stitch: %d reference points\n", refCount );
 	shiftApexes( refs, refCount, cfg->apexCut );
 	if ( cfg->apexCut > 0 ) printf( "stitch: apex cut %.0f\n", (double)(cfg->apexCut) );
 	arc = stitchBuildArc( refs, refCount );
+	__builtin_assume( arc != NULL );
 	lineLen = arc[refCount-1];
 
 	if ( entry )
