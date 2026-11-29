@@ -211,6 +211,8 @@ PM_Friction
 Handles both ground friction and water friction
 ==================
 */
+/* hot: during a ground move this runs once per slide iteration. */
+__attribute__(( hot ))
 static void PM_Friction( void ) {
 	vec3_t	vec;
 	float	*vel;
@@ -710,6 +712,8 @@ PM_AirMove
 
 ===================
 */
+/* hot: the airborne half of every jump and fall tick. */
+__attribute__(( hot ))
 static void PM_AirMove( void ) {
 	int			i;
 	vec3_t		wishvel;
@@ -818,6 +822,8 @@ PM_WalkMove
 
 ===================
 */
+/* hot: the grounded half of every run tick, including the slide move. */
+__attribute__(( hot ))
 static void PM_WalkMove( void ) {
 	int			i;
 	vec3_t		wishvel;
@@ -1236,6 +1242,8 @@ static void PM_GroundTraceMissed( void ) {
 PM_GroundTrace
 =============
 */
+/* hot: a trace every tick, and the guard for the whole ground move. */
+__attribute__(( hot ))
 static void PM_GroundTrace( void ) {
 	vec3_t		point;
 	trace_t		trace;
@@ -1965,6 +1973,10 @@ PmoveSingle
 */
 void trap_SnapVector( float *v );
 
+/* hot: the movement tick. simStep's whole body funnels into this call,
+ * and the PM_* helpers below are its per-state branches; the hot flags
+ * keep that group together and let LTO price the chain as hot. */
+__attribute__(( hot ))
 void PmoveSingle (pmove_t *pmove) {
 	pm = pmove;
 

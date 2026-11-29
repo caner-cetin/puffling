@@ -1269,6 +1269,10 @@ static void printWallFromPlan( platWorld *pw, const simWorld *w, const char *pla
 	planFree( &pl );
 }
 
+/* cold: a one-shot platforms command (the --sweep survey included). It
+ * is entered once and never from the search's hot loops, so keep its
+ * large body out of the hot text group. */
+__attribute__(( cold ))
 int platformsMain( const simWorld *w, int argc, char **argv ) {
 	platParams prm;
 	platWorld *pw;

@@ -235,6 +235,10 @@ static inline void projectSeg4( const refPoint *refs, int i, const float *origin
 	*len2Out = len2;
 }
 
+/* hot: the per-move progress projection. Every hop key, lattice bucket
+ * and stitch tick projects the runner onto the ruler, and its inner
+ * loop runs the segment projection several times. */
+__attribute__(( hot ))
 static float projectSeg( const refPoint *refs, const float *arc, int i, const float *origin, int zAware, float *s ) {
 	float t, px, py, dx, dy, ex, ey, len2, d;
 	/* the chord into a teleport destination is no place on the route:
@@ -332,6 +336,9 @@ float stitchAimArc( const refPoint *refs, const float *arc, int refCount, float 
  * field-derived arclength therefore aims the runner at a point behind
  * itself, and the search orbits the spot: cpm_1's frontier sat on that
  * landing for 44,670 states with the aim 173 degrees from the velocity. */
+/* hot: called for every tick of stitch, tbeam's value and the hop key;
+ * the profile shows its scan at the top of the search's own work. */
+__attribute__(( hot ))
 float stitchProjectLine( const refPoint *refs, const float *arc, int refCount,
 	int *seg, const float *origin, float *cross ) {
 	int i, zAware = refs == g_navRefs || g_demoZAware;

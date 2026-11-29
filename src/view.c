@@ -379,6 +379,9 @@ int viewWritePng( const char *path, int w, int h, const unsigned char *rgb, floa
 	return writePng( &im, path );
 }
 
+/* cold: the one-shot PNG renderer behind `puffling view`; it never runs
+ * inside a search and its large body should not sit in hot text. */
+__attribute__(( cold ))
 int viewRender( const simWorld *w, const viewOptions *o ) {
 	vec3_t mins, maxs;
 	CM_ModelBounds( CM_InlineModel( 0 ), mins, maxs );

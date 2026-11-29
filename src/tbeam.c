@@ -403,6 +403,8 @@ static uint8_t tbClassOf( const tbeamCfg *cfg, const tbKid *kid ) {
 	return TB_LIVE;
 }
 
+/* hot: every tbeam layer expands the beam here, once per parent. */
+__attribute__(( hot ))
 static int tbExpandParent( const tbeamCfg *cfg, const simPlayer *parent, int i, tbKid *out,
 	uint8_t *cls, uint64_t *rank ) {
 	tbLink acts[TB_MAX_ACTIONS];
@@ -430,6 +432,9 @@ static int tbExpandParent( const tbeamCfg *cfg, const simPlayer *parent, int i, 
 	return n;
 }
 
+/* hot: the worker loop drains one claimed batch after another while the
+ * pool is busy; this is the beam's hot path on all threads. */
+__attribute__(( hot ))
 static void tbDrain( tbPool *p ) {
 	for ( ;; ) {
 		int i = atomic_fetch_add_explicit( &p->next, TB_CLAIM, memory_order_relaxed ), e;
@@ -578,6 +583,9 @@ static int tbSeedPrune( tbSeed *pool, int n, int keep ) {
 
 /* write the input plan that leads to links[layer][idx], with the beam's
  * own prefix in front: the suffix search can then start from this state */
+/* cold: only reached for --dump-arc, once; keep it out of the beam's
+ * hot text so the per-tick expansion stays compact. */
+__attribute__(( cold ))
 static void tbDump( const plan *prefix, tbLink **links, int layer, int idx, const char *path ) {
 	plan d;
 	tbLink *chain;

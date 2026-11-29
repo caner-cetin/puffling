@@ -93,6 +93,8 @@ Returns qtrue if the velocity was clipped in some way
 ==================
 */
 #define	MAX_CLIP_PLANES	5
+/* hot: PM_WalkMove and PM_AirMove run the slide/step pair every tick. */
+__attribute__(( hot ))
 qboolean	PM_SlideMove( qboolean gravity ) {
 	int			bumpcount, numbumps;
 	vec3_t		dir;
@@ -296,6 +298,8 @@ PM_StepSlideMove
 
 ==================
 */
+/* hot: wraps PM_SlideMove with the step-up/down traces; on the tick path. */
+__attribute__(( hot ))
 void PM_StepSlideMove( qboolean gravity ) {
 	vec3_t		start_o, start_v;
 //	vec3_t		down_o, down_v;

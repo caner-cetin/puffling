@@ -141,6 +141,10 @@ static void cleanupAll( void ) {
 	gChild = -1;
 }
 
+/* cold: every use terminates the gate; the hot paths only check their
+ * success returns. Marking it keeps the varargs formatting out of hot
+ * text and tells the inliner never to import it. */
+__attribute__(( cold ))
 static void gateFail( int code, const char *fmt, ... )
 	__attribute__(( format( printf, 2, 3 ) ));
 static void gateFail( int code, const char *fmt, ... ) {
@@ -166,6 +170,9 @@ static long long nowMs( void ) {
 	}
 }
 
+/* cold: the --help text is printed once on request, never on the gate's
+ * run path. */
+__attribute__(( cold ))
 static void usage( FILE *out ) {
 	fprintf( out,
 		"usage: puffling gate --course <id> [options]\n"
@@ -1020,6 +1027,10 @@ static void parseArgs( gateArgs *a, int argc, char **argv ) {
 	if ( a->simOnly && a->engineOnly ) gateFail( 2, "--sim-only and --engine-only are exclusive" );
 }
 
+/* cold: a top-level command entry point, run once per process. The gate
+ * spends its time in the engine subprocess and its own I/O, so the large
+ * dispatcher should not compete with the simulator's hot text. */
+__attribute__(( cold ))
 int gateMain( int argc, char **argv ) {
 	gateArgs a;
 	tasCourses all;

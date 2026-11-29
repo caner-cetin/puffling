@@ -69,6 +69,9 @@ static int followLoadLine( const char *path, followPt **outPt, int *outCount ) {
 	return count;
 }
 
+/* cold: printed only when the follower loses the line; the success path
+ * never calls it. */
+__attribute__(( cold ))
 static void followReport( int tick, const simPlayer *pre, const simPlayer *post, const followPt *t,
 	const simCmd *cmd, float pos, float vel, float cost ) {
 	printf( "follow: tick %d FAILED: state %.3f %.3f %.3f v %.2f %.2f %.2f -> %.3f %.3f %.3f v %.2f %.2f %.2f  "

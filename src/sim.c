@@ -232,6 +232,10 @@ static float simMoverClip( const simWorld *w, const vec3_t start, const vec3_t e
 	return best;
 }
 
+/* hot: the pmove calls the trace for every slide-move iteration, so this
+ * indirect callback is on the same hot path as simStep; keep it out of
+ * the cold tail of the text section. */
+__attribute__(( hot ))
 static void simTrace( trace_t *results, const vec3_t start, const vec3_t mins, const vec3_t maxs,
 	const vec3_t end, [[maybe_unused]] int passEntityNum, int contentMask ) {
 	vec3_t mnormal = { 0, 0, 0 };
@@ -980,6 +984,11 @@ static void simStepRocket( const simWorld *w, simPlayer *p ) {
 
 static void simStepBody( const simWorld *w, simPlayer *p, const simCmd *cmd );
 
+/* hot: every hop, beam kid and rollout tick reaches Pmove through here,
+ * and the profile is dominated by this call chain. Setting the hot flag
+ * keeps simStep and its callees in the hot text group and lets the
+ * inliner price the chain as hot when LTO compiles it. */
+__attribute__(( hot ))
 void simStep( const simWorld *w, simPlayer *p, const simCmd *cmd ) {
 	PROF_HOT( zone, "simStep" );
 	simStepBody( w, p, cmd );

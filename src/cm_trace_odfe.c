@@ -670,6 +670,9 @@ static void CM_TraceThroughBrush( traceWork_t *tw, const cbrush_t *brush ) {
 CM_TraceThroughLeaf
 ================
 */
+/* hot: called once per visited leaf from the recursive tree walk, and
+ * the profile's largest self time sits in its brush loop. */
+__attribute__(( hot ))
 static void CM_TraceThroughLeaf( traceWork_t *tw, const cLeaf_t *leaf ) {
 	int			k;
 	int			brushnum;
@@ -1039,6 +1042,10 @@ trace volumes it is possible to hit something in a later leaf with
 a smaller intercept fraction.
 ==================
 */
+/* hot: recursive and never inlined, but the walk it performs is the
+ * trace's inner loop; the hot flag keeps the recursive body (and the
+ * leaf calls it makes) in the hot text group. */
+__attribute__(( hot ))
 static void CM_TraceThroughTree( traceWork_t *tw, int num, float p1f, float p2f, const vec3_t p1, const vec3_t p2 ) {
 	cNode_t		*node;
 	cplane_t	*plane;
@@ -1149,6 +1156,10 @@ static void CM_TraceThroughTree( traceWork_t *tw, int num, float p1f, float p2f,
 CM_Trace
 ==================
 */
+/* hot: every player-box trace enters here from CM_BoxTrace; with
+ * CM_TraceThroughTree and CM_TraceThroughLeaf it is the single hottest
+ * group in the profile, so keep the three together in hot text. */
+__attribute__(( hot ))
 static void CM_Trace( trace_t *results, const vec3_t start, const vec3_t end, const vec3_t mins, const vec3_t maxs,
 						clipHandle_t model, const vec3_t origin, int brushmask, qboolean capsule, const sphere_t *sphere ) {
 	int			i;

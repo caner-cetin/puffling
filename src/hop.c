@@ -279,7 +279,10 @@ static int hopGraphRollModeBody( const simWorld *w, const refPoint *refs, const 
 	int refCount, float look, simPlayer *p, float offset, int sideForce,
 	int jumpMode, int tickCap, plan *out, int *tookOff );
 
-/* one zone per hop: every search's unit of work */
+/* hot: one zone per hop, the lattice's unit of work; each call rolls one
+ * hop and spends its time inside simStep, so the hot flag puts the whole
+ * hop chain in the hot text group. */
+__attribute__(( hot ))
 int hopGraphRollMode( const simWorld *w, const refPoint *refs, const float *arc,
 	int refCount, float look, simPlayer *p, float offset, int sideForce,
 	int jumpMode, int tickCap, plan *out, int *tookOff ) {
@@ -291,6 +294,8 @@ int hopGraphRollMode( const simWorld *w, const refPoint *refs, const float *arc,
 	return used;
 }
 
+/* hot: the per-tick loop of a hop, called tickCap times per expansion. */
+__attribute__(( hot ))
 static int hopGraphRollModeBody( const simWorld *w, const refPoint *refs, const float *arc,
 	int refCount, float look, simPlayer *p, float offset, int sideForce,
 	int jumpMode, int tickCap, plan *out, int *tookOff ) {
