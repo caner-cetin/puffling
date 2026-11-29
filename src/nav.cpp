@@ -1743,7 +1743,8 @@ extern "C" navGraph *navOpen( const simWorld *w, const char *bspPath, const navP
 	/* keep what the build cost: kragle's pads=1 field took about a
 	 * minute and 3.2 GB on every lattice run because only an explicit
 	 * --build ever wrote it */
-	if ( !debug ) navCacheWrite( g, w, bspPath, p );
+	/* best-effort cache: a failed write must not fail the build */
+	if ( !debug ) ( void ) navCacheWrite( g, w, bspPath, p );
 	return g;
 }
 
