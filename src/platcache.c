@@ -84,7 +84,7 @@ static int putArray( int fd, uint64_t *off, const void *data, size_t bytes ) {
 	return writeAll( fd, data, bytes );
 }
 
-int platCacheWrite( platWorld *pw, int sweep ) {
+[[nodiscard]] int platCacheWrite( platWorld *pw, int sweep ) {
 	char dir[512], path[640], tmp[704], key[512];
 	PlatCacheHeader h;
 	int fd, ncol = pw->nx * pw->ny;

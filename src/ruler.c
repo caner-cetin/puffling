@@ -84,7 +84,8 @@ int rulerFloorsAt( const simWorld *w, float x, float y, float *zOut, int maxOut 
 	 * box, so a winding passage offset from the 48-unit grid still
 	 * reads as walkable */
 	static const float offs[5][2] = { { 0, 0 }, { 14, 0 }, { -14, 0 }, { 0, 14 }, { 0, -14 } };
-	int off = 0, noff = -1;
+	int off = 0;
+	[[maybe_unused]] int noff = -1;
 	while ( found < maxOut && window > r_traceBottom ) {
 		float step;
 		for ( off = 0; off < 5; off++ ) {
@@ -123,7 +124,6 @@ int rulerFloorsAt( const simWorld *w, float x, float y, float *zOut, int maxOut 
 		 * skipped route floors that descend in smaller steps, which is
 		 * exactly how these courses are built. */
 		window = tr.endpos[2] - 8.0f;
-		( void ) noff;
 	}
 	return found;
 }
@@ -170,10 +170,9 @@ static int rulerFloorNear( const simWorld *w, float x, float y, float zRef, floa
 
 /* the minimum clearance above the floor along a straight segment, sampled
  * with the runner's box: what a hop arc has to fit under */
-static float rulerSegClear( const simWorld *w, float x0, float y0, float z0, float x1, float y1, float z1 ) {
+static float rulerSegClear( [[maybe_unused]] const simWorld *w, float x0, float y0, float z0, float x1, float y1, float z1 ) {
 	static const vec3_t mins = { -15, -15, -24 }, maxs = { 15, 15, 32 };
 	float dx = x1 - x0, dy = y1 - y0, len = sqrtf( dx * dx + dy * dy );
-	( void )w;
 	float worst = 1e9f;
 	int st, steps = ( int )( len / ( RULER_CELL * 0.5f ) ) + 1;
 	for ( st = 0; st <= steps; st++ ) {
@@ -567,10 +566,9 @@ static int rLevelInFinish( const simWorld *w, float z ) {
 	return z + 32.0f + 48.5f > w->finishMins[2] && z - 24.0f < w->finishMaxs[2];
 }
 
-int rulerGenerate( const simWorld *w, const char *outPath, float sampleEvery, const char *rawPath, int loose ) {
+int rulerGenerate( const simWorld *w, const char *outPath, [[maybe_unused]] float sampleEvery, const char *rawPath, int loose ) {
 	int heapSize = 0;
 	heapItem *heap = malloc( RULER_MAX_CELLS * 4 * 16 * sizeof( heapItem ) );
-	( void )sampleEvery;
 	float spawnX = w->spawnOrigin[0], spawnY = w->spawnOrigin[1], spawnZ = w->spawnOrigin[2];
 	float finX = ( w->finishMins[0] + w->finishMaxs[0] ) * 0.5f;
 	float finY = ( w->finishMins[1] + w->finishMaxs[1] ) * 0.5f;
@@ -833,7 +831,7 @@ int rulerGenerate( const simWorld *w, const char *outPath, float sampleEvery, co
 			if ( getenv( "PUFFLING_LEDGE_TRACE" ) ) {
 				float tx, ty, tz;
 				int tcell = -1, tl = -1;
-				rulerPt tp;
+				[[maybe_unused]] rulerPt tp;
 				sscanf( getenv( "PUFFLING_LEDGE_TRACE" ), "%f %f %f", &tx, &ty, &tz );
 				{
 					int tci, tli;
@@ -864,7 +862,6 @@ int rulerGenerate( const simWorld *w, const char *outPath, float sampleEvery, co
 						s = ns;
 					}
 				}
-				( void ) tp;
 			}
 		}
 	}

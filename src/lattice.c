@@ -581,7 +581,7 @@ void latticeDefaults( latticeCfg *c ) {
 	c->firstJump = qfalse;
 }
 
-int runLattice( const simWorld *w, const char *ruler, const latticeCfg *cfg, plan *out ) {
+[[nodiscard]] int runLattice( const simWorld *w, const char *ruler, const latticeCfg *cfg, plan *out ) {
 	refPoint *refs;
 	float *arc;
 	int refCount, i, headingCount, tickCap;

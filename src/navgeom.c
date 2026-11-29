@@ -150,7 +150,7 @@ static int addPatches( navSoup *s, const char *bspPath ) {
 	return added;
 }
 
-int navSoupBuild( navSoup *s, const char *bspPath ) {
+[[nodiscard]] int navSoupBuild( navSoup *s, const char *bspPath ) {
 	int patches;
 	memset( s, 0, sizeof( *s ) );
 	addBrushes( s );

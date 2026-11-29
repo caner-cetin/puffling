@@ -26,9 +26,8 @@ static float heading( const playerState_t *ps, float fallback ) {
 
 /* True if walkable ground is within the next ticks of free
  * fall, and the plane it lands on. */
-qboolean searchLandingPlane( const simWorld *w, const playerState_t *ps, int ticks, vec3_t normal ) {
+qboolean searchLandingPlane( [[maybe_unused]] const simWorld *w, const playerState_t *ps, int ticks, vec3_t normal ) {
 	vec3_t end;
-	( void )w;
 	trace_t tr;
 	float t = (float)(ticks) * 0.008f;
 	int i;
@@ -52,11 +51,10 @@ qboolean searchLandingNear( const simWorld *w, const playerState_t *ps, int tick
 
 /* the ground plane under the player's feet: the resting box touches it,
  * so a four-unit down-trace hits it at once */
-qboolean searchGroundPlane( const simWorld *w, const playerState_t *ps, vec3_t normal ) {
+qboolean searchGroundPlane( [[maybe_unused]] const simWorld *w, const playerState_t *ps, vec3_t normal ) {
 	trace_t tr;
 	vec3_t end;
 	static const vec3_t mins = { -15, -15, -24 }, maxs = { 15, 15, 32 };
-	( void ) w;
 	VectorCopy( ps->origin, end );
 	end[2] -= 4.0f;
 	simTraceBox( &tr, ps->origin, end, mins, maxs, MASK_PLAYERSOLID );

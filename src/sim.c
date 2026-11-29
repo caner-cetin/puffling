@@ -231,11 +231,10 @@ static float simMoverClip( const simWorld *w, const vec3_t start, const vec3_t e
 }
 
 static void simTrace( trace_t *results, const vec3_t start, const vec3_t mins, const vec3_t maxs,
-	const vec3_t end, int passEntityNum, int contentMask ) {
+	const vec3_t end, [[maybe_unused]] int passEntityNum, int contentMask ) {
 	vec3_t mnormal = { 0, 0, 0 };
 	qboolean mstart = qfalse;
 	float mfrac;
-	( void )passEntityNum;
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wcast-qual"
 	/* CM_BoxTrace's mins/maxs are not const, but it only reads them. */
@@ -256,8 +255,7 @@ static void simTrace( trace_t *results, const vec3_t start, const vec3_t mins, c
 	simRecordContact( results );
 }
 
-static int simPointContents( const vec3_t point, int passEntityNum ) {
-	( void ) passEntityNum;
+static int simPointContents( const vec3_t point, [[maybe_unused]] int passEntityNum ) {
 	return CM_PointContents( point, 0 );
 }
 
@@ -726,7 +724,7 @@ void simInitPlayer( const simWorld *w, simPlayer *p ) {
 	simInitPlayerAt( w, p, w->spawnOrigin, w->spawnYaw );
 }
 
-void simPlacePlayer( const simWorld *w, simPlayer *p, const vec3_t origin, float yaw ) {
+void simPlacePlayer( [[maybe_unused]] const simWorld *w, simPlayer *p, const vec3_t origin, float yaw ) {
 	memset( p, 0, sizeof( *p ) );
 	p->ps.pm_type = PM_NORMAL;
 	VectorCopy( origin, p->ps.origin );
@@ -742,7 +740,6 @@ void simPlacePlayer( const simWorld *w, simPlayer *p, const vec3_t origin, float
 	p->steps = 0;
 	p->trigSteps = -1;
 	p->lastTeleport = -1;
-	( void ) w;
 }
 
 void simInitPlayerAt( const simWorld *w, simPlayer *p, const vec3_t origin, float yaw ) {

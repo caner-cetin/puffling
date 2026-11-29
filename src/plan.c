@@ -138,9 +138,8 @@ plan planParse( const char *path ) {
 		if ( sscanf( s, "spawn %f %f %f %f", &sx, &sy, &sz, &syaw ) == 4 ) {
 			float vx = 0, vy = 0, vz = 0;
 			int haste = 0, jt = 0, fl = 0, pt = 0, gr = 0, st = 0, ss = 0, sp = 0;
-			int n = sscanf( s, "spawn %*f %*f %*f %*f %f %f %f %d %d %d %d %d %d %d %d",
+			[[maybe_unused]] int n = sscanf( s, "spawn %*f %*f %*f %*f %f %f %f %d %d %d %d %d %d %d %d",
 				&vx, &vy, &vz, &haste, &jt, &fl, &pt, &gr, &st, &ss, &sp );
-			( void ) n;
 			VectorSet( p.spawnOrigin, sx, sy, sz );
 			VectorSet( p.spawnVelocity, vx, vy, vz );
 			p.spawnHaste = haste ? qtrue : qfalse;

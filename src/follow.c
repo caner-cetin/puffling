@@ -214,7 +214,7 @@ static void followTerminal( const simWorld *w, const followSegment *cfg, plan *o
 	free( pool );
 }
 
-int followSegmentRun( const simWorld *w, const followSegment *cfg,
+[[nodiscard]] int followSegmentRun( const simWorld *w, const followSegment *cfg,
 	const simPlayer *start, plan *out, followResult *res ) {
 	followPt *line = NULL;
 	int lineCount = 0;

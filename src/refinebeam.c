@@ -55,7 +55,7 @@ int refineBeamSegments( const simWorld *w, plan *pl, const refineCfg *cfg ) {
 	float ( *gates )[2];
 	int gatesCap = 32;
 	planRow *backup = malloc( (unsigned long)(cfg->segTicks) * sizeof( planRow ) );
-	planRow *fullBackup = malloc( (unsigned long)(pl->count) * sizeof( planRow ) );
+	[[maybe_unused]] planRow *fullBackup = malloc( (unsigned long)(pl->count) * sizeof( planRow ) );
 	const char *refPath = "build/data/stone-halls-refs.txt";
 
 	gates = malloc( (unsigned long)(gatesCap) * sizeof( *gates ) );
@@ -162,7 +162,6 @@ int refineBeamSegments( const simWorld *w, plan *pl, const refineCfg *cfg ) {
 			planFree( &sub );
 			planFree( &suffix );
 		}
-		( void ) fullBackup;
 	}
 
 	after = runMs( w, pl );

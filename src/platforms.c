@@ -1375,10 +1375,12 @@ int platformsMain( const simWorld *w, int argc, char **argv ) {
 		pw = platBuild( w, &prm );
 		if ( sweep ) {
 			platSweep( pw );
-			if ( !getenv( "PUFFLING_NO_PLAT_CACHE" ) ) platCacheWrite( pw, 1 );
+			/* the cache is an optimization: a write failure must not
+			 * abort a build whose result is already in memory */
+			if ( !getenv( "PUFFLING_NO_PLAT_CACHE" ) ) ( void )platCacheWrite( pw, 1 );
 			sweep = 0;   /* already swept and cached */
 		} else if ( !getenv( "PUFFLING_NO_PLAT_CACHE" ) ) {
-			platCacheWrite( pw, 0 );
+			( void )platCacheWrite( pw, 0 );
 		}
 	}
 	if ( hasRouteFrom ) {

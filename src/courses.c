@@ -145,7 +145,7 @@ static int loadCourse( const cJSON *item, const char *baseDir, tasCourse *out,
 	return 1;
 }
 
-int coursesLoad( const char *path, tasCourses *out, char *err, size_t errSize ) {
+[[nodiscard]] int coursesLoad( const char *path, tasCourses *out, char *err, size_t errSize ) {
 	char resolved[PATH_MAX];
 	char baseDir[PATH_MAX];
 	char *text = NULL, *slash;

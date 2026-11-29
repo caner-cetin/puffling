@@ -755,8 +755,7 @@ static int chainRollBeam( const chain *c, const chainNode *from, float aimX, flo
 		int n = 0, k;
 		if ( dbg ) {
 			int ids[CHAIN_TICK_CAP + 2], pn = 0, j;
-			int atIdx = ( int )( &bestLand - &bestLand );
-			(void)atIdx;
+			[[maybe_unused]] int atIdx = ( int )( &bestLand - &bestLand );
 			{
 				edgeState q = bestLand;
 				ids[pn++] = -1;   /* the landing itself */
@@ -1354,14 +1353,13 @@ void platChainDefaults( platChainCfg *c ) {
 	c->verbose = 1;
 }
 
-int platChain( platWorld *pw, const platChainCfg *cfg, const char *planOut, const char *reportOut ) {
+int platChain( platWorld *pw, const platChainCfg *cfg, const char *planOut, [[maybe_unused]] const char *reportOut ) {
 	chain c;
 	plan windup, out;
 	simPlayer entry;
 	int i, ms = -1, edges = 0;
 	int ok;
 
-	(void )reportOut;
 	memset( &windup, 0, sizeof( windup ) );
 	memset( &out, 0, sizeof( out ) );
 	platCacheAdvise( pw, 1 );

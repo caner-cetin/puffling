@@ -24,7 +24,7 @@
  * carries the pure side strafe at its own gain yaw: an aim-relative grid
  * misses it whenever the aim is more than 30 degrees off the velocity,
  * which is every sharp corner of the cpm_1 line. */
-int stitchBuildActions( const simWorld *w, const simPlayer *p, const refPoint *aim, stitchAction *out, int cap ) {
+int stitchBuildActions( [[maybe_unused]] const simWorld *w, const simPlayer *p, const refPoint *aim, stitchAction *out, int cap ) {
 	int n = 0, side, k;
 	/* four jump shapes: never, held from the window's first tick, pressed
 	 * on its last tick, and the landing-aware hop (jumpFrom 2: press the
@@ -35,7 +35,6 @@ int stitchBuildActions( const simWorld *w, const simPlayer *p, const refPoint *a
 	};
 	static const int jumpCount = ( int )( sizeof( jumpPatterns ) / sizeof( jumpPatterns[0] ) );
 	float toAim = (float)((double)(atan2f( aim->y - p->ps.origin[1], aim->x - p->ps.origin[0] ) * 180.0f) / M_PI);
-	( void ) w;
 	{
 		static const float cpmOffsets[] = { 0.0f, 4.0f, 10.0f, 20.0f, 35.0f, 50.0f, 70.0f };
 		static const float aimOffsets[] = { -20.0f, -10.0f, 0.0f, 10.0f, 20.0f };
@@ -272,10 +271,9 @@ void stitchPointAt( const refPoint *refs, const float *arc, int refCount,
 /* the nav graph behind a nav ruler: rebuilt from the map (well under a
  * second), the same graph `puffling nav` drew the ruler from. PUFFLING_NAV_FIELD=0
  * keeps the plain polyline projection for comparison. */
-static void loadNavField( const simWorld *w, const refPoint *refs ) {
+static void loadNavField( const simWorld *w, [[maybe_unused]] const refPoint *refs ) {
 	navParams np;
 	const char *env = getenv( "PUFFLING_NAV_FIELD" );
-	( void )refs;
 	if ( env && !strcmp( env, "0" ) ) return;
 	if ( g_nav ) { navFree( g_nav ); g_nav = NULL; }
 	navDefaults( &np );

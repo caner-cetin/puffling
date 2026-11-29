@@ -211,9 +211,8 @@ static long long dpKey( const simPlayer *p, const refPoint *refs,
 	return key;
 }
 
-long long dpStateKey( const simWorld *w, const simPlayer *p, const refPoint *refs,
+long long dpStateKey( [[maybe_unused]] const simWorld *w, const simPlayer *p, const refPoint *refs,
 	const float *arc, int refCount, int heightKey ) {
-	( void ) w;
 	dpKeyHeight = heightKey >= 0 ? heightKey : 1;
 	return dpKey( p, refs, arc, refCount );
 }

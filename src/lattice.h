@@ -67,6 +67,6 @@ void latticeDefaults( latticeCfg *c );
 
 /* Runs the search and appends the windup (when enabled) and the winning
  * hops to `out`. Returns the DeFRaG run in ms, -1 when no run finished. */
-int runLattice( const simWorld *w, const char *ruler, const latticeCfg *cfg, plan *out );
+[[nodiscard]] int runLattice( const simWorld *w, const char *ruler, const latticeCfg *cfg, plan *out );
 
 #endif

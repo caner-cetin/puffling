@@ -17,7 +17,7 @@ typedef struct {
 	int nTris, capTris;
 } navSoup;
 
-int navSoupBuild( navSoup *s, const char *bspPath );
+[[nodiscard]] int navSoupBuild( navSoup *s, const char *bspPath );
 void navSoupFree( navSoup *s );
 
 #ifdef __cplusplus

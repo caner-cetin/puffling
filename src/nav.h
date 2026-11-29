@@ -50,7 +50,7 @@ int navLegs( const navGraph *g );
 
 /* Write the solved graph to puffling/.cache/nav atomically. Returns 0 on
  * success. Only puffling nav --build calls this. */
-int navCacheWrite( const navGraph *g, const simWorld *w, const char *bspPath, const navParams *p );
+[[nodiscard]] int navCacheWrite( const navGraph *g, const simWorld *w, const char *bspPath, const navParams *p );
 
 /* Legs: 0 spawn to the start trigger, 1 start trigger to the finish.
  * Returns the number of legs solved, < 0 when a goal has no floor. */
@@ -78,11 +78,11 @@ void navMoverReport( const navGraph *g, const simWorld *w );
  * clear, origin heights). With from set, the route starts at that point
  * and goes straight to the finish (leg 1). Returns the point count, < 0
  * when unreachable. */
-int navWriteRuler( const navGraph *g, const simWorld *w, const char *path, const float *from );
+[[nodiscard]] int navWriteRuler( const navGraph *g, const simWorld *w, const char *path, const float *from );
 
 /* A top view of the leg's field: floors colored by cost-to-go, black
  * where the goal is unreachable. */
-int navWriteFieldPng( const navGraph *g, int leg, const char *path, float zmin, float zmax );
+[[nodiscard]] int navWriteFieldPng( const navGraph *g, int leg, const char *path, float zmin, float zmax );
 
 #ifdef __cplusplus
 }

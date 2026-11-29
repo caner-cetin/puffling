@@ -594,7 +594,7 @@ int refineHops( const simWorld *w, plan *pl, int pop, int iters ) {
  * the lip. The flight timing, not just the yaw, is what a speed build needs. */
 int refineWindupHops( const simWorld *w, plan *pl, float lipX, float lipY,
 	int pop, int iters, float *speed, float *px, float *py, int *haste ) {
-	int rc;
+	[[maybe_unused]] int rc;
 	hopWindMode = 1;
 	hopWindLipX = lipX;
 	hopWindLipY = lipY;
@@ -607,6 +607,5 @@ int refineWindupHops( const simWorld *w, plan *pl, float lipX, float lipY,
 	if ( px ) *px = hopWindX;
 	if ( py ) *py = hopWindY;
 	if ( haste ) *haste = hopWindHaste;
-	(void)rc;
 	return hopWindSpeed > 0.0f ? ( int )hopWindSpeed : -1;
 }
