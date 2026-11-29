@@ -23,6 +23,7 @@
 #include "platpriv.h"
 #include "search.h"
 #include "nav.h"
+#include "xalloc.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -336,8 +337,8 @@ static long long flightKey( int site, int heading, int speedIdx, int mode ) {
 }
 
 static void flightRehash( platWorld *pw, int cap ) {
-	long long *keys = malloc( cap * sizeof( long long ) );
-	int *vals = malloc( cap * sizeof( int ) ), i;
+	long long *keys = xmallocarray( ( size_t )cap, sizeof( long long ) );
+	int *vals = xmallocarray( ( size_t )cap, sizeof( int ) ), i;
 	for ( i = 0; i < cap; i++ ) keys[i] = -1;
 	for ( i = 0; i < pw->fCap; i++ ) {
 		if ( pw->fKeys[i] < 0 ) continue;
@@ -369,7 +370,7 @@ int platLookupFlight( platWorld *pw, int site, int heading, int speedIdx, int mo
 	}
 	if ( pw->nFlights == pw->capFlights ) {
 		pw->capFlights = pw->capFlights ? pw->capFlights * 2 : 4096;
-		pw->flights = realloc( pw->flights, pw->capFlights * sizeof( platFlight ) );
+		pw->flights = xreallocarray( pw->flights, ( size_t )pw->capFlights, sizeof( platFlight ) );
 	}
 	platFly( pw, site, heading, speedIdx, mode, &pw->flights[pw->nFlights], NULL, 0, NULL );
 	pw->fKeys[s] = key;
@@ -463,11 +464,11 @@ void platSweep( platWorld *pw ) {
 	long long *keys;
 	int *vals;
 	if ( threads > 64 ) threads = 64;
-	sites = malloc( ( pw->nSites > 0 ? pw->nSites : 1 ) * sizeof( int ) );
+	sites = xmallocarray( ( size_t )pw->nSites, sizeof( int ) );
 	for ( i = 0; i < pw->nSites; i++ )
 		if ( pw->sites[i].launch ) sites[n++] = i;
 	total = ( size_t )n * FLIGHT_HEADINGS * SWEEP_PER_HEADING;
-	out = malloc( ( total ? total : 1 ) * sizeof( platFlight ) );
+	out = xmallocarray( total ? total : 1, sizeof( platFlight ) );
 	for ( t = 0; t < threads; t++ ) {
 		jobs[t].pw = pw;
 		jobs[t].tid = t;
@@ -481,8 +482,8 @@ void platSweep( platWorld *pw ) {
 	for ( t = 1; t < threads; t++ ) pthread_join( tid[t], NULL );
 
 	/* aggregate in launch order: deterministic whatever the threads did */
-	keys = malloc( cap * sizeof( long long ) );
-	vals = malloc( cap * sizeof( int ) );
+	keys = xmallocarray( ( size_t )cap, sizeof( long long ) );
+	vals = xmallocarray( ( size_t )cap, sizeof( int ) );
 	for ( i = 0; i < cap; i++ ) keys[i] = -1;
 	free( pw->edges );
 	pw->edges = NULL;
@@ -510,8 +511,8 @@ void platSweep( platWorld *pw ) {
 			if ( pw->nEdges * 2 >= cap ) {
 				/* grow and rehash */
 				int nc = cap * 2, k;
-				long long *nk = malloc( nc * sizeof( long long ) );
-				int *nv = malloc( nc * sizeof( int ) );
+				long long *nk = xmallocarray( ( size_t )nc, sizeof( long long ) );
+				int *nv = xmallocarray( ( size_t )nc, sizeof( int ) );
 				for ( k = 0; k < nc; k++ ) nk[k] = -1;
 				for ( k = 0; k < cap; k++ ) {
 					if ( keys[k] < 0 ) continue;
@@ -536,7 +537,7 @@ void platSweep( platWorld *pw ) {
 				platEdge *ed;
 				if ( pw->nEdges == edgeCap ) {
 					edgeCap = edgeCap ? edgeCap * 2 : 1024;
-					pw->edges = realloc( pw->edges, edgeCap * sizeof( platEdge ) );
+					pw->edges = xreallocarray( pw->edges, ( size_t )edgeCap, sizeof( platEdge ) );
 				}
 				keys[s] = key;
 				vals[s] = pw->nEdges;
@@ -581,7 +582,7 @@ void platSweep( platWorld *pw ) {
 	 * destination floor, independent of speed and heading */
 	if ( pw->w->nTeleports > 0 ) {
 		int tcap = pw->nEdges + pw->w->nTeleports + 8;
-		pw->edges = realloc( pw->edges, ( size_t )tcap * sizeof( platEdge ) );
+		pw->edges = xreallocarray( pw->edges, ( size_t )tcap, sizeof( platEdge ) );
 	}
 	for ( int ti = 0; ti < pw->w->nTeleports; ti++ ) {
 		const simTeleport *t = &pw->w->teleports[ti];
@@ -750,7 +751,7 @@ static void heapPush( heap *h, float f, int idx ) {
 	int i;
 	if ( h->n == h->cap ) {
 		h->cap = h->cap ? h->cap * 2 : 1 << 16;
-		h->a = realloc( h->a, h->cap * sizeof( heapItem ) );
+		h->a = xreallocarray( h->a, ( size_t )h->cap, sizeof( heapItem ) );
 	}
 	i = h->n++;
 	h->a[i].f = f;
@@ -822,7 +823,7 @@ static int relax( search *s, int site, float v, float hd, float g, int parent, i
 		if ( g < s->goalG ) {
 			if ( s->nSt == s->capSt ) {
 				s->capSt *= 2;
-				s->st = realloc( s->st, s->capSt * sizeof( rState ) );
+				s->st = xreallocarray( s->st, ( size_t )s->capSt, sizeof( rState ) );
 			}
 			idx = s->nSt++;
 			r = &s->st[idx];
@@ -845,7 +846,7 @@ static int relax( search *s, int site, float v, float hd, float g, int parent, i
 	} else {
 		if ( s->nSt == s->capSt ) {
 			s->capSt *= 2;
-			s->st = realloc( s->st, s->capSt * sizeof( rState ) );
+			s->st = xreallocarray( s->st, ( size_t )s->capSt, sizeof( rState ) );
 		}
 		idx = s->nSt++;
 		s->index[key] = idx;
@@ -864,7 +865,7 @@ static const runMemo *getRun( search *s, int site, int dir ) {
 	if ( *slot < 0 ) {
 		if ( s->nRuns == s->capRuns ) {
 			s->capRuns = s->capRuns ? s->capRuns * 2 : 4096;
-			s->runs = realloc( s->runs, s->capRuns * sizeof( runMemo ) );
+			s->runs = xreallocarray( s->runs, ( size_t )s->capRuns, sizeof( runMemo ) );
 		}
 		walkRun( s->pw, site, dir, &s->runs[s->nRuns] );
 		*slot = s->nRuns++;
@@ -1139,7 +1140,7 @@ static int appendWallFlight( platWorld *pw, int site, int face, int speed, float
 	if ( !platFlyWall( pw, site, face, speed, heading, aimT, out, &wt, NULL, 0, NULL ) ) return -1;
 	if ( pw->nFlights == pw->capFlights ) {
 		pw->capFlights = pw->capFlights ? pw->capFlights * 2 : 4096;
-		pw->flights = realloc( pw->flights, pw->capFlights * sizeof( platFlight ) );
+		pw->flights = xreallocarray( pw->flights, ( size_t )pw->capFlights, sizeof( platFlight ) );
 	}
 	pw->flights[pw->nFlights] = *out;
 	return pw->nFlights++;
@@ -1160,16 +1161,16 @@ int platRoute( platWorld *pw, const char *rulerOut, const char *landingsOut ) {
 	memset( &s, 0, sizeof( s ) );
 	s.pw = pw;
 	s.capSt = 1 << 16;
-	s.st = malloc( s.capSt * sizeof( rState ) );
-	s.index = malloc( nKeys * sizeof( int ) );
+	s.st = xmallocarray( ( size_t )s.capSt, sizeof( rState ) );
+	s.index = xmallocarray( nKeys, sizeof( int ) );
 	memset( s.index, 0xff, nKeys * sizeof( int ) );
-	s.runIndex = malloc( ( size_t )pw->nSites * RUN_DIRS * sizeof( int ) );
+	s.runIndex = xmallocarray( ( size_t )pw->nSites * RUN_DIRS, sizeof( int ) );
 	memset( s.runIndex, 0xff, ( size_t )pw->nSites * RUN_DIRS * sizeof( int ) );
 	s.goal = -1;
 	s.goalG = 1e9f;
 
 	/* the heuristic: the Recast cost-to-go over a top speed */
-	s.h = malloc( ( pw->nSites > 0 ? pw->nSites : 1 ) * sizeof( float ) );
+	s.h = xmallocarray( ( size_t )pw->nSites, sizeof( float ) );
 	if ( pw->prm.useNav && !pw->nav ) {
 		navParams np;
 		navDefaults( &np );
@@ -1291,11 +1292,11 @@ int platRoute( platWorld *pw, const char *rulerOut, const char *landingsOut ) {
 		int *chain;
 		pw->routeWallTurns = 0;
 		for ( at = s.goal; at >= 0; at = s.st[at].parent ) n++;
-		chain = malloc( n * sizeof( int ) );
+		chain = xmallocarray( ( size_t )n, sizeof( int ) );
 		k = n;
 		for ( at = s.goal; at >= 0; at = s.st[at].parent ) chain[--k] = at;
 		free( pw->route );
-		pw->route = calloc( n, sizeof( platStep ) );
+		pw->route = xcalloc( ( size_t )n, sizeof( platStep ) );
 		pw->routeLen = n;
 		for ( k = 0; k < n; k++ ) {
 			const rState *r = &s.st[chain[k]];

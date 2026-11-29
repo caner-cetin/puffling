@@ -22,6 +22,7 @@
  * windup's rows go in front of the chain. A checked-in plan can seed the
  * root instead, for experiments; that is what --chain-seed does. */
 #include "platpriv.h"
+#include "xalloc.h"
 #include "search.h"
 #include "nav.h"
 #include "verify.h"
@@ -955,11 +956,7 @@ static chainNode *chainAlloc( chain *c ) {
 	if ( c->nNodes == c->capNodes ) {
 		if ( c->nNodes >= CHAIN_MAX_NODES ) return NULL;
 		c->capNodes = c->capNodes ? c->capNodes * 2 : 4096;
-		c->nodes = realloc( c->nodes, ( size_t )c->capNodes * sizeof( chainNode ) );
-		if ( !c->nodes ) {
-			fprintf( stderr, "platforms: out of memory for the chain\n" );
-			exit( 1 );
-		}
+		c->nodes = xreallocarray( c->nodes, ( size_t )c->capNodes, sizeof( chainNode ) );
 	}
 	memset( &c->nodes[c->nNodes], 0, sizeof( chainNode ) );
 	return &c->nodes[c->nNodes++];
@@ -1148,15 +1145,11 @@ static int chainBest( chain *c, const plan *windup, simPlayer *entry, plan *out,
 	int queueCap = 0;
 
 	c->capNodes = 4096;
-	c->nodes = malloc( ( size_t )c->capNodes * sizeof( chainNode ) );
-	c->cur = malloc( ( size_t )( c->width + 1 ) * sizeof( int ) );
-	c->next = malloc( ( size_t )( c->width * 64 + 1 ) * sizeof( int ) );
-	kept = malloc( ( size_t )( c->width * 64 + 1 ) * sizeof( int ) );
-	items = malloc( ( size_t )( c->width * 64 + 1 ) * sizeof( int ) );
-	if ( !c->nodes || !c->cur || !c->next || !kept || !items ) {
-		fprintf( stderr, "platforms: out of memory for the chain beam\n" );
-		exit( 1 );
-	}
+	c->nodes = xmallocarray( ( size_t )c->capNodes, sizeof( chainNode ) );
+	c->cur = xmallocarray( ( size_t )c->width + 1, sizeof( int ) );
+	c->next = xmallocarray( ( size_t )c->width * 64 + 1, sizeof( int ) );
+	kept = xmallocarray( ( size_t )c->width * 64 + 1, sizeof( int ) );
+	items = xmallocarray( ( size_t )c->width * 64 + 1, sizeof( int ) );
 	root = chainAlloc( c );
 	root->state = *entry;
 	root->standPlat = chainStandPlat( c, entry );
@@ -1228,7 +1221,7 @@ static int chainBest( chain *c, const plan *windup, simPlayer *entry, plan *out,
 					}
 					if ( qn == queueCap ) {
 						queueCap = queueCap ? queueCap * 2 : 8192;
-						queue = realloc( queue, ( size_t )queueCap * sizeof( chainItem ) );
+						queue = xreallocarray( queue, ( size_t )queueCap, sizeof( chainItem ) );
 					}
 					queue[qn].value = kid->value;
 					queue[qn].idx = ( int )( kid - c->nodes );
@@ -1268,7 +1261,7 @@ static int chainBest( chain *c, const plan *windup, simPlayer *entry, plan *out,
 			}
 			qsort( queue, ( size_t )qn, sizeof( chainItem ), chainItemCmp );
 			{
-				uint64_t *seen = malloc( ( size_t )( c->width * 64 ) * sizeof( uint64_t ) );
+				uint64_t *seen = xmallocarray( ( size_t )c->width * 64, sizeof( uint64_t ) );
 				int seenN = 0;
 				for ( i = 0; i < qn && keptN < c->width * 64; i++ ) {
 					chainNode *kid = &c->nodes[queue[i].idx];

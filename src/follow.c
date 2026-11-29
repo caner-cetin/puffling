@@ -3,6 +3,7 @@
 #include "search.h"
 #include "cpmact.h"
 #include "simstate.h"
+#include "xalloc.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -593,8 +594,8 @@ int followMain( const simWorld *w, int argc, char **argv ) {
 	}
 
 	{
-		char **statePaths = calloc( ( size_t ) refCount, sizeof( char * ) );
-		int *ticks = calloc( ( size_t ) refCount, sizeof( int ) );
+		char **statePaths = xcalloc( ( size_t ) refCount, sizeof( char * ) );
+		int *ticks = xcalloc( ( size_t ) refCount, sizeof( int ) );
 		int cumulative = 0, s, bad = 0;
 		simPlayer p = start;
 		for ( s = 0; s < refCount; s++ ) {

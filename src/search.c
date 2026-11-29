@@ -3,11 +3,13 @@
 #include "beamlogic.h"
 #include "cpmact.h"
 #include "par.h"
+#include "xalloc.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
 #include <stdint.h>
+#include <limits.h>
 
 #define GATE_RADIUS SEARCH_GATE_RADIUS
 
@@ -246,15 +248,15 @@ typedef struct {
 } bucketSet;
 
 static void bucketSetInit( bucketSet *s, int width ) {
-	int cap = 1;
-	while ( cap < width * 2 ) cap <<= 1;
-	s->cap = cap;
-	s->key = malloc( ( size_t )cap * sizeof( long long ) );
-	s->slot = malloc( ( size_t )cap * sizeof( int ) );
-	if ( !s->key || !s->slot ) {
-		fprintf( stderr, "puffling: out of memory for beam dedup\n" );
+	size_t cap = 1;
+	while ( cap < ( size_t )width * 2 ) cap <<= 1;
+	if ( cap > ( size_t )INT_MAX ) {
+		fprintf( stderr, "puffling: beam width too large for the dedup table\n" );
 		exit( 1 );
 	}
+	s->cap = ( int )cap;
+	s->key = xmallocarray( cap, sizeof( *s->key ) );
+	s->slot = xmallocarray( cap, sizeof( *s->slot ) );
 }
 
 static void bucketSetClear( bucketSet *s ) {
@@ -364,10 +366,9 @@ static int beamRun( const simWorld *w, const beamCfg *cfg, plan *out, int *runMs
 	beamNode **candPtr;
 	bucketSet seen;
 	int *parentLink, *actionLink, *path;
-	size_t linkCount = ( size_t )( cfg->totalTicks + 1 ) * ( size_t )cfg->beamWidth;
-	int candCap = cfg->beamWidth * MAX_ACTIONS;
 	int candCount = 0, t, i, n, bestIdx = -1;
-	int jt, nThreads, chunk, bufCap;
+	int jt, nThreads, chunk;
+	size_t bufCap;
 	action acts[MAX_ACTIONS];
 	parPool *poolPtr = parShared();
 	beamJob job;
@@ -377,32 +378,21 @@ static int beamRun( const simWorld *w, const beamCfg *cfg, plan *out, int *runMs
 	if ( nThreads > cfg->beamWidth ) nThreads = cfg->beamWidth;
 	if ( nThreads < 1 ) nThreads = 1;
 	chunk = ( cfg->beamWidth + nThreads - 1 ) / nThreads;
-	bufCap = ( chunk + 1 ) * MAX_ACTIONS;
+	bufCap = ( ( size_t )chunk + 1 ) * MAX_ACTIONS;
 	for ( jt = 0; jt < nThreads; jt++ ) {
-		job.kids[jt] = malloc( ( size_t )bufCap * nodeSize );
-		job.isGate[jt] = malloc( ( size_t )bufCap );
+		job.kids[jt] = xmallocarray( bufCap, nodeSize );
+		job.isGate[jt] = xmallocarray( bufCap, 1 );
 	}
 
 	bucketSetInit( &seen, cfg->beamWidth );
-	pool = calloc( (unsigned long)(cfg->beamWidth), nodeSize );
-	candPtr = calloc( (unsigned long)(candCap), sizeof( beamNode * ) );
-	bestFinish = calloc( 1, nodeSize );
-	bestCross = calloc( 1, nodeSize );
-	bestGate = calloc( 1, nodeSize );
-	parentLink = malloc( linkCount * sizeof( int ) );
-	actionLink = malloc( linkCount * sizeof( int ) );
-	path = malloc( ( size_t )( cfg->totalTicks + 1 ) * sizeof( int ) );
-	if ( !pool || !candPtr || !bestFinish || !bestCross || !bestGate
-		|| !parentLink || !actionLink || !path ) {
-		fprintf( stderr, "puffling: out of memory for beam\n" );
-		exit( 1 );
-	}
-	for ( jt = 0; jt < nThreads; jt++ ) {
-		if ( !job.kids[jt] || !job.isGate[jt] ) {
-			fprintf( stderr, "puffling: out of memory for beam workers\n" );
-			exit( 1 );
-		}
-	}
+	pool = xcalloc( ( size_t )cfg->beamWidth, nodeSize );
+	candPtr = xcalloc( ( size_t )cfg->beamWidth, MAX_ACTIONS * sizeof( beamNode * ) );
+	bestFinish = xcalloc( 1, nodeSize );
+	bestCross = xcalloc( 1, nodeSize );
+	bestGate = xcalloc( 1, nodeSize );
+	parentLink = xmallocarray( ( size_t )cfg->totalTicks + 1, ( size_t )cfg->beamWidth * sizeof( int ) );
+	actionLink = xmallocarray( ( size_t )cfg->totalTicks + 1, ( size_t )cfg->beamWidth * sizeof( int ) );
+	path = xmallocarray( ( size_t )cfg->totalTicks + 1, sizeof( int ) );
 	#define NODE( k ) ( ( beamNode * )( void * ) ( ( byte * )pool + ( size_t )(k) * nodeSize ) )
 
 	{

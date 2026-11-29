@@ -18,6 +18,7 @@
  * Everything here is single-threaded and ordered by (cell, side, probe),
  * so the face ids and their order do not depend on the thread count. */
 #include "platpriv.h"
+#include "xalloc.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -112,7 +113,7 @@ void platExtractFaces( platWorld *pw ) {
 				VectorCopy( tr.endpos, fs.hit );
 				if ( nSt == capSt ) {
 					capSt = capSt ? capSt * 2 : 4096;
-					st = realloc( st, capSt * sizeof( faceStamp ) );
+					st = xreallocarray( st, ( size_t )capSt, sizeof( faceStamp ) );
 				}
 				st[nSt++] = fs;
 			}
@@ -178,13 +179,13 @@ void platExtractFaces( platWorld *pw ) {
 					f.repCell = st[c0].cell;
 					if ( pw->nFaces == faceCap ) {
 						faceCap = faceCap ? faceCap * 2 : 256;
-						pw->faces = realloc( pw->faces, faceCap * sizeof( platFace ) );
+						pw->faces = xreallocarray( pw->faces, ( size_t )faceCap, sizeof( platFace ) );
 					}
 					pw->faces[pw->nFaces++] = f;
 					if ( pw->nFaceSamples + f.sampleCount > sampleCap ) {
 						while ( pw->nFaceSamples + f.sampleCount > sampleCap )
 							sampleCap = sampleCap ? sampleCap * 2 : 4096;
-						pw->faceSamples = realloc( pw->faceSamples, sampleCap * sizeof( platFaceSample ) );
+						pw->faceSamples = xreallocarray( pw->faceSamples, ( size_t )sampleCap, sizeof( platFaceSample ) );
 					}
 					for ( m = c0; m < c1e; m++ ) {
 						platFaceSample *s = &pw->faceSamples[pw->nFaceSamples++];
@@ -204,8 +205,8 @@ void platExtractFaces( platWorld *pw ) {
 	/* per-site candidate faces: close enough to be worth aiming at */
 	{
 		int s, f, *counts;
-		pw->siteFaceStart = malloc( ( pw->nSites + 1 ) * sizeof( int ) );
-		counts = calloc( pw->nSites > 0 ? pw->nSites : 1, sizeof( int ) );
+		pw->siteFaceStart = xmallocarray( ( size_t )pw->nSites + 1, sizeof( int ) );
+		counts = xcalloc( ( size_t )pw->nSites, sizeof( int ) );
 		for ( s = 0; s < pw->nSites; s++ ) {
 			const platCell *c = &pw->cells[pw->sites[s].cell];
 			for ( f = 0; f < pw->nFaces; f++ ) {
@@ -231,7 +232,7 @@ void platExtractFaces( platWorld *pw ) {
 				total += counts[s];
 			}
 			pw->siteFaceStart[pw->nSites] = total;
-			pw->siteFaces = malloc( ( total > 0 ? total : 1 ) * sizeof( int ) );
+			pw->siteFaces = xmallocarray( total ? ( size_t )total : 1, sizeof( int ) );
 			for ( s = 0; s < pw->nSites; s++ ) {
 				int at = pw->siteFaceStart[s];
 				const platCell *c = &pw->cells[pw->sites[s].cell];

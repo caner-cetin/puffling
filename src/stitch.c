@@ -11,6 +11,7 @@
 #include "nav.h"
 #include "search.h"
 #include "cpmact.h"
+#include "xalloc.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -103,7 +104,7 @@ void stitchApplyAction( const simWorld *w, simPlayer *p, const stitchAction *a,
 
 /* cumulative arclength at each ref, so projection gives one number */
 float *stitchBuildArc( const refPoint *refs, int refCount ) {
-	float *arc = malloc( ( (unsigned long)(refCount) ) * sizeof( float ) );
+	float *arc = xmallocarray( ( size_t )refCount, sizeof( float ) );
 	int i;
 	arc[0] = 0;
 	for ( i = 1; i < refCount; i++ ) {
@@ -304,7 +305,7 @@ int stitchLoadLine( const char *path, const simWorld *w, refPoint **outRefs ) {
 	if ( !f ) return -1;
 	stitchNavMaxLaunch = 0.0f;
 	stitchNavPads = 0;
-	refs = malloc( (unsigned long)(refCap) * sizeof( *refs ) );
+	refs = xmallocarray( ( size_t )refCap, sizeof( *refs ) );
 	while ( fgets( line, sizeof( line ), f ) ) {
 		refPoint r;
 		float airFlag = 0.0f;
@@ -371,7 +372,7 @@ int stitchLoadLine( const char *path, const simWorld *w, refPoint **outRefs ) {
 		if ( !r.air ) launchYawSet = 0;
 		if ( refCount == refCap ) {
 			refCap *= 2;
-			refs = realloc( refs, (unsigned long)(refCap) * sizeof( *refs ) );
+			refs = xreallocarray( refs, ( size_t )refCap, sizeof( *refs ) );
 		}
 		refs[refCount++] = r;
 	}
@@ -388,7 +389,7 @@ int stitchLoadLine( const char *path, const simWorld *w, refPoint **outRefs ) {
 		ext.clear = refs[refCount-1].clear;
 		if ( refCount == refCap ) {
 			refCap *= 2;
-			refs = realloc( refs, (unsigned long)(refCap) * sizeof( *refs ) );
+			refs = xreallocarray( refs, ( size_t )refCap, sizeof( *refs ) );
 		}
 		refs[refCount++] = ext;
 	}
@@ -452,7 +453,7 @@ static int stitchBody( const simWorld *w, const stitchCfg *cfg, const simPlayer 
 	}
 	g_demoZAware = 0;
 	g_demoZSlack = 160.0f;
-	refs = malloc( (unsigned long)(refCap) * sizeof( *refs ) );
+	refs = xmallocarray( ( size_t )refCap, sizeof( *refs ) );
 	while ( fgets( line, sizeof( line ), f ) ) {
 		refPoint r;
 		r.vx = r.vy = 0;
@@ -469,7 +470,7 @@ static int stitchBody( const simWorld *w, const stitchCfg *cfg, const simPlayer 
 		} else continue;
 		if ( refCount == refCap ) {
 			refCap *= 2;
-			refs = realloc( refs, (unsigned long)(refCap) * sizeof( *refs ) );
+			refs = xreallocarray( refs, ( size_t )refCap, sizeof( *refs ) );
 		}
 		refs[refCount++] = r;
 	}
@@ -485,7 +486,7 @@ static int stitchBody( const simWorld *w, const stitchCfg *cfg, const simPlayer 
 		ext.vy = refs[refCount-1].vy;
 		if ( refCount == refCap ) {
 			refCap *= 2;
-			refs = realloc( refs, (unsigned long)(refCap) * sizeof( *refs ) );
+			refs = xreallocarray( refs, ( size_t )refCap, sizeof( *refs ) );
 		}
 		refs[refCount++] = ext;
 	}
