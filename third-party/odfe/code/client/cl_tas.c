@@ -325,7 +325,7 @@ void CL_TASCommand( usercmd_t *cmd ) {
 	/* Between steps, send the previous command's time again: the server
 	 * drops any command whose time is not past the last executed one, so
 	 * the plan advances one row per executed step and nothing else. */
-	if ( Sys_Milliseconds() < tasNextMs ) {
+	if ( !Cvar_VariableIntegerValue( "cl_tasLockstep" ) && Sys_Milliseconds() < tasNextMs ) {
 		cmd->serverTime = lastCmdTime;
 		return;
 	}
@@ -470,20 +470,36 @@ void CL_TASCommand( usercmd_t *cmd ) {
 void CL_TASSnapshot( void ) {
 	static fileHandle_t dump;
 	static int last;
-	char line[256];
+	char line[512];
 	const playerState_t *ps = &cl.snap.ps;
 	if ( !clc.demoplaying || !*Cvar_VariableString( "cl_tasDump" ) ) return;
 	if ( !dump ) {
 		dump = FS_FOpenFileWrite( Cvar_VariableString( "cl_tasDump" ) );
 		if ( !dump ) return;
-		FS_Write( "time,command,x,y,z,vx,vy,vz,pitch,yaw,ground,flags,movedir\n", 59, dump );
+		const char *header = "time,command,x,y,z,vx,vy,vz,pitch,yaw,ground,flags,movedir,weapon,weaponTime,ammo,health,quad,enviro,haste,eventSequence,event0,event1,eflags\n";
+		FS_Write( header, strlen( header ), dump );
+		fileHandle_t entities = FS_FOpenFileWrite( "tas-demo-entities.csv" );
+		if ( entities ) {
+			const char *eh = "number,type,model,x,y,z,trajectory\n";
+			FS_Write( eh, strlen( eh ), entities );
+			for ( int i = 0; i < cl.snap.numEntities; i++ ) {
+				const entityState_t *es = &cl.parseEntities[( cl.snap.parseEntitiesNum + i ) & ( MAX_PARSE_ENTITIES - 1 )];
+				Com_sprintf( line, sizeof( line ), "%d,%d,%d,%.3f,%.3f,%.3f,%d\n", es->number, es->eType, es->modelindex,
+					es->pos.trBase[0], es->pos.trBase[1], es->pos.trBase[2], es->pos.trType );
+				FS_Write( line, strlen( line ), entities );
+			}
+			FS_FCloseFile( entities );
+		}
 	}
 	if ( ps->commandTime == last ) return;
 	last = ps->commandTime;
-	Com_sprintf( line, sizeof(line), "%d,%d,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%d,%d,%d\n",
+	Com_sprintf( line, sizeof(line), "%d,%d,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d\n",
 		cl.snap.serverTime, ps->commandTime, ps->origin[0], ps->origin[1], ps->origin[2],
 		ps->velocity[0], ps->velocity[1], ps->velocity[2], ps->viewangles[PITCH], ps->viewangles[YAW],
-		ps->groundEntityNum != ENTITYNUM_NONE, ps->pm_flags, ps->movementDir );
+		ps->groundEntityNum != ENTITYNUM_NONE, ps->pm_flags, ps->movementDir,
+		ps->weapon, ps->weaponTime, ps->ammo[ps->weapon], ps->stats[STAT_HEALTH],
+		ps->powerups[PW_QUAD], ps->powerups[PW_BATTLESUIT], ps->powerups[PW_HASTE],
+		ps->eventSequence, ps->events[0], ps->events[1], ps->eFlags );
 	FS_Write( line, strlen(line), dump );
 	FS_Flush( dump );
 }

@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+#include "prof.h"
 #include "sim.h"
 #include "contactclass.h"
 #include <stdio.h>
@@ -438,6 +439,7 @@ static void simFindTriggers( simWorld *w, const simEnt *ents, int count ) {
 				handle = CM_InlineModel( atoi( ents[i].model + 1 ) );
 				CM_ModelBounds( handle, mins, maxs );
 				w->hasStart = qtrue;
+				w->startWaitMs = ents[i].wait < 0 ? -1 : (int)((ents[i].wait > 0 ? ents[i].wait : 0.5f) * 1000);
 				w->startHandle = handle;
 				VectorCopy( mins, w->startMins );
 				VectorCopy( maxs, w->startMaxs );
@@ -650,11 +652,22 @@ void simLoadWorld( simWorld *w, const char *bspPath ) {
 	 * the course's own; the engine gate confirms the choice later. */
 	simFindTriggers( w, ents, count );
 	simFindGameTriggers( w, ents, count );
+	w->timedPowerups = getenv( "PUFFLING_POWERUPS" ) && atoi( getenv( "PUFFLING_POWERUPS" ) );
 	/* item pickups: the rocket launcher, envirosuit and haste origins,
 	 * dropped to the floor the way the game spawns them */
 	{
 		int i;
 		for ( i = 0; i < count; i++ ) {
+			int tag = !strcmp( ents[i].classname, "item_quad" ) ? PW_QUAD
+				: !strcmp( ents[i].classname, "item_enviro" ) ? PW_BATTLESUIT
+				: !strcmp( ents[i].classname, "item_haste" ) ? PW_HASTE : 0;
+			if ( w->timedPowerups && tag && w->nPowerups < 24 ) {
+				int j = w->nPowerups++;
+				simItemOrigin( &ents[i], w->powerups[j].origin );
+				w->powerups[j].tag = tag;
+				w->powerups[j].durationMs = ( ents[i].count ? ents[i].count : 30 ) * 1000;
+				w->powerups[j].respawnMs = simItemRespawnMs( &ents[i], 120 );
+			}
 			if ( !strcmp( ents[i].classname, "weapon_rocketlauncher" ) && w->nRL < 8 ) {
 				simItemOrigin( &ents[i], w->rlOrigins[w->nRL] );
 				w->rlCount[w->nRL] = ents[i].count ? ents[i].count : 10;
@@ -835,167 +848,34 @@ int simTouchesItem( const vec3_t player, const vec3_t item ) {
 		&& player[2] - item[2] <= 36 && player[2] - item[2] >= -36;
 }
 
-void simStep( const simWorld *w, simPlayer *p, const simCmd *cmd ) {
-	pmove_t pm;
-	int i;
-	static vec3_t playerMins = { -15, -15, -24 };
-	static vec3_t playerMaxs = { 15, 15, 32 };
-	vec3_t preOrigin, preVelocity;
-	float preSpeed;
+/* DeFRaG QVM BG_PlayerTouchesItem (19138): CPM's 0x8000 flag
+ * raises the upper z pickup bound from 36 to 66. Keep the legacy probe
+ * unchanged; timed-powerup runs opt into the QVM bound for every item. */
+static int simPlayerTouchesItem( const simWorld *w, const simPlayer *p, const vec3_t item ) {
+	if ( !w->timedPowerups ) return simTouchesItem( p->ps.origin, item );
+	return p->ps.origin[0] - item[0] <= 44 && p->ps.origin[0] - item[0] >= -50
+		&& fabsf( p->ps.origin[1] - item[1] ) <= 36
+		&& p->ps.origin[2] - item[2] <= 66 && p->ps.origin[2] - item[2] >= -36;
+}
 
-	memset( &pm, 0, sizeof( pm ) );
-	pm.ps = &p->ps;
-	pm.cmd.serverTime = p->ps.commandTime + simStepMs;
-	/* TAS rows specify absolute view angles. Match cl_tas's short-space
-	 * compensation so a teleporter's delta does not rotate later inputs. */
-	pm.cmd.angles[PITCH] = ANGLE2SHORT( cmd->pitch ) - p->ps.delta_angles[PITCH];
-	pm.cmd.angles[YAW] = ANGLE2SHORT( cmd->yaw ) - p->ps.delta_angles[YAW];
-	pm.cmd.angles[ROLL] = -p->ps.delta_angles[ROLL];
-	pm.cmd.forwardmove = ( signed char )cmd->forward;
-	pm.cmd.rightmove = ( signed char )cmd->right;
-	pm.cmd.upmove = ( signed char )cmd->up;
-	/* the engine's PM_Weapon runs on these two: the attack button and
-	 * the selected weapon (0 keeps the current one) */
-	pm.cmd.buttons = cmd->attack ? BUTTON_ATTACK : 0;
-	pm.cmd.weapon = ( cmd->weapon > 0 && cmd->weapon < WP_NUM_WEAPONS )
-		? ( byte )cmd->weapon : (unsigned char)(p->ps.weapon);
-	pm.trace = simTrace;
-	pm.pointcontents = simPointContents;
-	pm.tracemask = MASK_PLAYERSOLID;
-	pm.pmove_fixed = 1;
-	pm.pmove_msec = simStepMs;
-	pm.noFootsteps = qtrue;
-	/* g_active.c ClientThink_real sets the speed before every Pmove:
-	 * g_speed, times 1.3 under haste. The pickup happens in
-	 * G_TouchTriggers after the move, so it applies from the next
-	 * command. Map haste carries a "count" of 200 s, longer than any
-	 * run, so expiry is not modeled. */
-	p->ps.speed = p->hasHaste ? 416 : 320;
-
-	/* the contact record: the run's pre-state, then every trace the
-	 * move makes, classified before the game-side triggers touch the
-	 * velocity (a teleporter or push pad sets it outright and would
-	 * otherwise mask the contact that ended the move) */
-	VectorCopy( p->ps.origin, preOrigin );
-	VectorCopy( p->ps.velocity, preVelocity );
-	preSpeed = simXY( &p->ps );
-	int preEventSeq = p->ps.eventSequence;
-	p->lastTeleport = -1;
-	simCandCount = 0;
-	simTracePs = &p->ps;
-	simNowSteps = p->steps;
-
-	Pmove( &pm );
-	p->waterlevel = pm.waterlevel;
-	p->watertype = pm.watertype;
-	/* DeFRaG carries the water state in this pm_flags bit; the demo dump
-	 * shows 0x8000 on every water snapshot. */
-	if ( pm.waterlevel > 0 ) p->ps.pm_flags |= SIM_PMF_WATER;
-	else p->ps.pm_flags &= ~SIM_PMF_WATER;
-	simTracePs = NULL;
-	p->steps++;
-	simClassifyStep( p, preOrigin, preVelocity, preSpeed );
-
-	/* item pickups, after the move like G_TouchTriggers. Items use
-	 * BG_PlayerTouchesItem, not a box overlap: the player origin within
-	 * x -50..+44 and y, z -36..+36 of the item's resting origin. The
-	 * rocket launcher is the marathon's post-teleporter weapon; the
-	 * envirosuit stops the splash damage but not the knockback. */
-	/* Pickup_Weapon gives the entity's count as ammo whether or not the
-	 * runner already holds the weapon (Add_Ammo, capped at 200), and the
-	 * item is gone until it respawns, which no run waits for. Kragle's
-	 * three launchers are count 1 each, 128 units apart in one row: one
-	 * pickup was all the sim allowed, so every later fire had no ammo. */
-	for ( i = 0; i < w->nRL; i++ ) {
-		if ( p->rlNext[i] < 0 || p->rlNext[i] > p->steps ) continue;
-		if ( !simTouchesItem( p->ps.origin, w->rlOrigins[i] ) ) continue;
-		p->rlNext[i] = w->rlRespawnMs[i] < 0 ? -1 : p->steps + w->rlRespawnMs[i] / simStepMs;
-		/* PM_Weapon's change check needs the STAT_WEAPONS bit before it
-		 * will switch */
-		p->ps.stats[STAT_WEAPONS] |= ( 1 << WP_ROCKET_LAUNCHER );
-		p->ps.ammo[WP_ROCKET_LAUNCHER] = ( p->hasRL ? p->ps.ammo[WP_ROCKET_LAUNCHER] : 0 ) + w->rlCount[i];
-		if ( p->ps.ammo[WP_ROCKET_LAUNCHER] > 200 ) p->ps.ammo[WP_ROCKET_LAUNCHER] = 200;
-		p->hasRL = qtrue;
+static void simSaveRocket( const simPlayer *p, simRocket *r ) {
+	r->active = p->rocketInFlight; r->prestep = p->rocketPrestep;
+	r->damage = p->rocketDamage; r->age = p->rocketAge;
+	VectorCopy( p->rocketPos, r->pos ); VectorCopy( p->rocketVel, r->velocity );
+	VectorCopy( p->rocketStart, r->start );
+}
+static void simRestoreRocket( simPlayer *p, const simRocket *r ) {
+	p->rocketInFlight = r->active; p->rocketPrestep = r->prestep;
+	p->rocketDamage = r->damage; p->rocketAge = r->age;
+	VectorCopy( r->pos, p->rocketPos ); VectorCopy( r->velocity, p->rocketVel );
+	VectorCopy( r->start, p->rocketStart );
+}
+static void simStepRocket( const simWorld *w, simPlayer *p ) {
+	if ( w->timedPowerups && p->rocketInFlight && ++p->rocketAge >= 15000 / simStepMs ) {
+		p->rocketInFlight = qfalse;
+		return;
 	}
-	/* health: BG_CanItemBeGrabbed and Pickup_Health. Small and mega go
-	 * to twice the max, the rest only while under it */
-	for ( i = 0; i < w->nHealth; i++ ) {
-		int q = w->healths[i].quantity, cap = ( q == 5 || q == 100 ) ? 200 : 100;
-		if ( p->healthNext[i] < 0 || p->healthNext[i] > p->steps ) continue;
-		if ( p->ps.stats[STAT_HEALTH] >= cap ) continue;
-		if ( !simTouchesItem( p->ps.origin, w->healths[i].origin ) ) continue;
-		p->healthNext[i] = w->healths[i].respawnMs < 0 ? -1 : p->steps + w->healths[i].respawnMs / simStepMs;
-		p->ps.stats[STAT_HEALTH] += w->healths[i].amount;
-		if ( p->ps.stats[STAT_HEALTH] > cap ) p->ps.stats[STAT_HEALTH] = cap;
-	}
-	/* ClientEvents: falling damage, 5 for EV_FALL_MEDIUM and 10 for
-	 * EV_FALL_FAR. The kragle runner died this way at a 978-ups landing
-	 * after a rocket jump's 50: the engine then ran PM_DeadMove (friction
-	 * plus 20 ups a move) and ignored the jump the sim took. */
-	for ( i = preEventSeq; i < p->ps.eventSequence; i++ ) {
-		int ev = p->ps.events[i & ( MAX_PS_EVENTS - 1 )];
-		if ( ev == EV_FALL_FAR ) simTakeDamage( p, 10 );
-		else if ( ev == EV_FALL_MEDIUM ) simTakeDamage( p, 5 );
-	}
-	/* ClientTimerActions: over the max, one point a second */
-	p->healthMs += simStepMs;
-	while ( p->healthMs >= 1000 ) {
-		p->healthMs -= 1000;
-		if ( p->ps.stats[STAT_HEALTH] > p->ps.stats[STAT_MAX_HEALTH] ) p->ps.stats[STAT_HEALTH]--;
-	}
-	if ( w->hasEnviroSpawn && !p->hasEnviro && simTouchesItem( p->ps.origin, w->enviroOrigin ) )
-		p->hasEnviro = qtrue;
-	for ( i = 0; i < w->nHaste && !p->hasHaste; i++ )
-		if ( simTouchesItem( p->ps.origin, w->hasteOrigins[i] ) )
-			p->hasHaste = qtrue;
-	for ( i = 0; i < w->nHaste; i++ )
-		if ( simTouchesItem( p->ps.origin, w->hasteOrigins[i] ) )
-			p->hasteMask |= 1 << i;
-
-	/* fire: PM_Weapon emits EV_FIRE_WEAPON on the tick the selected
-	 * weapon is ready, including the drop/raise delay of a weapon
-	 * change. fire_rocket starts the missile at CalcMuzzlePoint, not
-	 * the eye: currentOrigin + viewheight + 14 forward, snapped to
-	 * integer coordinates. Its velocity is 1000*forward under
-	 * df_promode, snapped the same way, and trTime is level.time -
-	 * MISSILE_PRESTEP_TIME (50 ms), so the first evaluated position is
-	 * 50 units along that velocity. The kragle 77 jump sits at a ledge lip: the 14-forward
-	 * muzzle and the integer snap decide which trace the floor stops
-	 * first, so both must match the engine. */
-	{
-		qboolean fired = qfalse;
-		for ( i = preEventSeq; i < p->ps.eventSequence; i++ )
-			if ( p->ps.events[i & ( MAX_PS_EVENTS - 1 )] == EV_FIRE_WEAPON ) fired = qtrue;
-	if ( fired && p->hasRL && p->ps.weapon == WP_ROCKET_LAUNCHER && !p->rocketInFlight ) {
-		vec3_t forward, muzzle;
-		AngleVectors( p->ps.viewangles, forward, NULL, NULL );
-		/* CalcMuzzlePoint starts from s.pos.trBase, which
-		 * BG_PlayerStateToEntityState has already snapped */
-		muzzle[0] = ( float )( int )p->ps.origin[0];
-		muzzle[1] = ( float )( int )p->ps.origin[1];
-		muzzle[2] = ( float )( int )p->ps.origin[2];
-		muzzle[2] += ( float )p->ps.viewheight;
-		VectorMA( muzzle, 14.0f, forward, muzzle );   /* CalcMuzzlePoint */
-		muzzle[0] = ( float )( int )muzzle[0];          /* SnapVector */
-		muzzle[1] = ( float )( int )muzzle[1];
-		muzzle[2] = ( float )( int )muzzle[2];
-		VectorCopy( muzzle, p->rocketPos );
-		VectorCopy( muzzle, p->rocketStart );
-		/* df_promode's fire_rocket uses 1000 ups (the QVM reads
-		 * df_promode at instruction 6919 and branches to 1000). */
-		VectorScale( forward, 1000.0f, p->rocketVel );
-		p->rocketVel[0] = ( float )( int )p->rocketVel[0];
-		p->rocketVel[1] = ( float )( int )p->rocketVel[1];
-		p->rocketVel[2] = ( float )( int )p->rocketVel[2];
-		p->rocketInFlight = qtrue;
-		p->rocketPrestep = qtrue;
-		if ( getenv( "PUFFLING_TRACE_ROCKET" ) )
-			printf( "rocket: fire step %d weapon %d origin %.2f %.2f %.2f vel %.1f %.1f %.1f viewheight %d\n",
-				p->steps, p->ps.weapon, (double)(p->rocketPos[0]), (double)(p->rocketPos[1]), (double)(p->rocketPos[2]),
-				(double)(p->rocketVel[0]), (double)(p->rocketVel[1]), (double)(p->rocketVel[2]), p->ps.viewheight );
-	}
-	}
-
+	static const vec3_t playerMins = { -15, -15, -24 }, playerMaxs = { 15, 15, 32 };
 	/* the projectile's flight and explosion. The knockback is id's
 	 * G_RadiusDamage through G_Damage: the splash falls off linearly
 	 * from the runner's bounding box edge (100 damage, 120 radius),
@@ -1010,9 +890,9 @@ void simStep( const simWorld *w, simPlayer *p, const simCmd *cmd ) {
 		VectorCopy( p->rocketPos, old );
 		if ( p->rocketPrestep ) {
 			/* fire_rocket sets trTime = level.time - 50 ms, so the
-			 * missile's first evaluated position is 50 units along
-			 * the path; the engine traces the muzzle to that point. */
-			VectorMA( p->rocketPos, 0.05f, p->rocketVel, new );
+			 * legacy first evaluation is 50 units along the path. The
+			 * timed-powerup gate includes the following 8 ms server frame. */
+			VectorMA( p->rocketPos, w->timedPowerups ? 0.058f : 0.05f, p->rocketVel, new );
 			p->rocketPrestep = qfalse;
 		} else {
 			VectorMA( p->rocketPos, 0.008f, p->rocketVel, new );
@@ -1058,7 +938,7 @@ void simStep( const simWorld *w, simPlayer *p, const simCmd *cmd ) {
 				else v[ax] = 0;
 			}
 			dist = VectorLength( v );
-			points = 100.0f * ( 1.0f - dist / 120.0f );
+			points = (float)( p->rocketDamage ? p->rocketDamage : 100 ) * ( 1.0f - dist / 120.0f );
 			if ( points > 0 ) {
 				/* G_RadiusDamage hands G_Damage (int)points: the knockback
 				 * is that integer, and the runner takes half of it
@@ -1066,7 +946,7 @@ void simStep( const simWorld *w, simPlayer *p, const simCmd *cmd ) {
 				int damage = ( int )points, take = ( int )( (float)(damage) * 0.5f );
 				knockback = ( float )damage;
 				if ( knockback > 200.0f ) knockback = 200.0f;
-				simTakeDamage( p, take < 1 ? 1 : take );
+				if ( !w->timedPowerups || !p->hasEnviro ) simTakeDamage( p, take < 1 ? 1 : take );
 				VectorSubtract( body, old, dir );
 				dir[2] += 24.0f;
 				VectorNormalize( dir );
@@ -1096,6 +976,221 @@ void simStep( const simWorld *w, simPlayer *p, const simCmd *cmd ) {
 		} else {
 			VectorCopy( new, p->rocketPos );
 		}
+	}
+
+}
+
+static void simStepBody( const simWorld *w, simPlayer *p, const simCmd *cmd );
+
+void simStep( const simWorld *w, simPlayer *p, const simCmd *cmd ) {
+	PROF_HOT( zone, "simStep" );
+	simStepBody( w, p, cmd );
+	PROF_HOT_END( zone );
+}
+
+static void simStepBody( const simWorld *w, simPlayer *p, const simCmd *cmd ) {
+	pmove_t pm;
+	int i;
+	static vec3_t playerMins = { -15, -15, -24 };
+	static vec3_t playerMaxs = { 15, 15, 32 };
+	vec3_t preOrigin, preVelocity;
+	float preSpeed;
+
+	memset( &pm, 0, sizeof( pm ) );
+	pm.ps = &p->ps;
+	pm.cmd.serverTime = p->ps.commandTime + simStepMs;
+	/* TAS rows specify absolute view angles. Match cl_tas's short-space
+	 * compensation so a teleporter's delta does not rotate later inputs. */
+	pm.cmd.angles[PITCH] = ANGLE2SHORT( cmd->pitch ) - p->ps.delta_angles[PITCH];
+	pm.cmd.angles[YAW] = ANGLE2SHORT( cmd->yaw ) - p->ps.delta_angles[YAW];
+	pm.cmd.angles[ROLL] = -p->ps.delta_angles[ROLL];
+	pm.cmd.forwardmove = ( signed char )cmd->forward;
+	pm.cmd.rightmove = ( signed char )cmd->right;
+	pm.cmd.upmove = ( signed char )cmd->up;
+	/* the engine's PM_Weapon runs on these two: the attack button and
+	 * the selected weapon (0 keeps the current one) */
+	pm.cmd.buttons = cmd->attack ? BUTTON_ATTACK : 0;
+	pm.cmd.weapon = ( cmd->weapon > 0 && cmd->weapon < WP_NUM_WEAPONS )
+		? ( byte )cmd->weapon : (unsigned char)(p->ps.weapon);
+	pm.trace = simTrace;
+	pm.pointcontents = simPointContents;
+	pm.tracemask = MASK_PLAYERSOLID;
+	pm.pmove_fixed = 1;
+	pm.pmove_msec = simStepMs;
+	pm.noFootsteps = qtrue;
+	/* g_active.c ClientThink_real sets the speed before every Pmove:
+	 * g_speed, times 1.3 under haste. The pickup happens in
+	 * G_TouchTriggers after the move, so it applies from the next
+	 * command. Map haste carries a "count" of 200 s, longer than any
+	 * run, so expiry is not modeled. */
+	if ( w->timedPowerups ) {
+		for ( i = 0; i < MAX_POWERUPS; i++ )
+			if ( p->ps.powerups[i] <= p->ps.commandTime ) p->ps.powerups[i] = 0;
+		p->hasHaste = p->ps.powerups[PW_HASTE] != 0;
+		p->hasEnviro = p->ps.powerups[PW_BATTLESUIT] != 0;
+	}
+	p->ps.speed = p->hasHaste ? 416 : 320;
+
+	/* the contact record: the run's pre-state, then every trace the
+	 * move makes, classified before the game-side triggers touch the
+	 * velocity (a teleporter or push pad sets it outright and would
+	 * otherwise mask the contact that ended the move) */
+	VectorCopy( p->ps.origin, preOrigin );
+	VectorCopy( p->ps.velocity, preVelocity );
+	preSpeed = simXY( &p->ps );
+	int preEventSeq = p->ps.eventSequence;
+	p->lastTeleport = -1;
+	simCandCount = 0;
+	simTracePs = &p->ps;
+	simNowSteps = p->steps;
+
+	Pmove( &pm );
+	p->waterlevel = pm.waterlevel;
+	p->watertype = pm.watertype;
+	/* The opt-in path uses the QVM CPM selector even in dry air. The
+	 * legacy path retains its historical water-based flag for old plans. */
+	if ( w->timedPowerups || pm.waterlevel > 0 ) p->ps.pm_flags |= SIM_PMF_WATER;
+	else p->ps.pm_flags &= ~SIM_PMF_WATER;
+	simTracePs = NULL;
+	p->steps++;
+	simClassifyStep( p, preOrigin, preVelocity, preSpeed );
+
+	/* item pickups, after the move like G_TouchTriggers. Items use
+	 * BG_PlayerTouchesItem, not a box overlap: the player origin within
+	 * x -50..+44 and y, z -36..+36 of the item's resting origin. The
+	 * rocket launcher is the marathon's post-teleporter weapon; the
+	 * envirosuit stops the splash damage but not the knockback. */
+	/* Pickup_Weapon gives the entity's count as ammo whether or not the
+	 * runner already holds the weapon (Add_Ammo, capped at 200), and the
+	 * item is gone until it respawns, which no run waits for. Kragle's
+	 * three launchers are count 1 each, 128 units apart in one row: one
+	 * pickup was all the sim allowed, so every later fire had no ammo. */
+	for ( i = 0; i < w->nRL; i++ ) {
+		if ( p->rlNext[i] < 0 || p->rlNext[i] > p->steps ) continue;
+		if ( !simPlayerTouchesItem( w, p, w->rlOrigins[i] ) ) continue;
+		p->rlNext[i] = w->rlRespawnMs[i] < 0 ? -1 : p->steps + w->rlRespawnMs[i] / simStepMs;
+		/* PM_Weapon's change check needs the STAT_WEAPONS bit before it
+		 * will switch */
+		p->ps.stats[STAT_WEAPONS] |= ( 1 << WP_ROCKET_LAUNCHER );
+		p->ps.ammo[WP_ROCKET_LAUNCHER] = ( p->hasRL ? p->ps.ammo[WP_ROCKET_LAUNCHER] : 0 ) + w->rlCount[i];
+		if ( p->ps.ammo[WP_ROCKET_LAUNCHER] > 200 ) p->ps.ammo[WP_ROCKET_LAUNCHER] = 200;
+		p->hasRL = qtrue;
+	}
+	if ( w->timedPowerups ) {
+		for ( i = 0; i < w->nPowerups; i++ ) {
+			int tag = w->powerups[i].tag;
+			if ( p->powerupNext[i] < 0 || p->powerupNext[i] > p->steps ) continue;
+			if ( !simPlayerTouchesItem( w, p, w->powerups[i].origin ) ) continue;
+			p->powerupNext[i] = w->powerups[i].respawnMs < 0 ? -1
+				: p->steps + w->powerups[i].respawnMs / simStepMs;
+			if ( !p->ps.powerups[tag] )
+				p->ps.powerups[tag] = p->ps.commandTime - p->ps.commandTime % 1000;
+			p->ps.powerups[tag] += w->powerups[i].durationMs;
+		}
+		p->hasHaste = p->ps.powerups[PW_HASTE] != 0;
+		p->hasEnviro = p->ps.powerups[PW_BATTLESUIT] != 0;
+	}
+	/* health: BG_CanItemBeGrabbed and Pickup_Health. Small and mega go
+	 * to twice the max, the rest only while under it */
+	for ( i = 0; i < w->nHealth; i++ ) {
+		int q = w->healths[i].quantity, cap = ( q == 5 || q == 100 ) ? 200 : 100;
+		if ( p->healthNext[i] < 0 || p->healthNext[i] > p->steps ) continue;
+		if ( p->ps.stats[STAT_HEALTH] >= cap ) continue;
+		if ( !simPlayerTouchesItem( w, p, w->healths[i].origin ) ) continue;
+		p->healthNext[i] = w->healths[i].respawnMs < 0 ? -1 : p->steps + w->healths[i].respawnMs / simStepMs;
+		p->ps.stats[STAT_HEALTH] += w->healths[i].amount;
+		if ( p->ps.stats[STAT_HEALTH] > cap ) p->ps.stats[STAT_HEALTH] = cap;
+	}
+	/* ClientEvents: falling damage, 5 for EV_FALL_MEDIUM and 10 for
+	 * EV_FALL_FAR. The kragle runner died this way at a 978-ups landing
+	 * after a rocket jump's 50: the engine then ran PM_DeadMove (friction
+	 * plus 20 ups a move) and ignored the jump the sim took. */
+	for ( i = preEventSeq; i < p->ps.eventSequence; i++ ) {
+		int ev = p->ps.events[i & ( MAX_PS_EVENTS - 1 )];
+		if ( w->timedPowerups && p->hasEnviro ) continue;
+		if ( ev == EV_FALL_FAR ) simTakeDamage( p, 10 );
+		else if ( ev == EV_FALL_MEDIUM ) simTakeDamage( p, 5 );
+	}
+	/* ClientTimerActions: over the max, one point a second */
+	p->healthMs += simStepMs;
+	while ( p->healthMs >= 1000 ) {
+		p->healthMs -= 1000;
+		if ( p->ps.stats[STAT_HEALTH] > p->ps.stats[STAT_MAX_HEALTH] ) p->ps.stats[STAT_HEALTH]--;
+	}
+	if ( !w->timedPowerups && w->hasEnviroSpawn && !p->hasEnviro && simPlayerTouchesItem( w, p, w->enviroOrigin ) )
+		p->hasEnviro = qtrue;
+	for ( i = 0; i < w->nHaste && !w->timedPowerups && !p->hasHaste; i++ )
+		if ( simPlayerTouchesItem( w, p, w->hasteOrigins[i] ) )
+			p->hasHaste = qtrue;
+	for ( i = 0; i < w->nHaste; i++ )
+		if ( simPlayerTouchesItem( w, p, w->hasteOrigins[i] ) )
+			p->hasteMask |= 1 << i;
+
+	/* fire: PM_Weapon emits EV_FIRE_WEAPON on the tick the selected
+	 * weapon is ready, including the drop/raise delay of a weapon
+	 * change. fire_rocket starts the missile at CalcMuzzlePoint, not
+	 * the eye: currentOrigin + viewheight + 14 forward, snapped to
+	 * integer coordinates. Its velocity is 1000*forward under
+	 * df_promode, snapped the same way, and trTime is level.time -
+	 * MISSILE_PRESTEP_TIME (50 ms). The opt-in private-gate path also includes the next 8 ms
+	 * server frame in the first evaluation (58 units at 1000 ups). The kragle 77 jump sits at a ledge lip: the 14-forward
+	 * muzzle and the integer snap decide which trace the floor stops
+	 * first, so both must match the engine. */
+	{
+		qboolean fired = qfalse;
+		for ( i = preEventSeq; i < p->ps.eventSequence; i++ )
+			if ( p->ps.events[i & ( MAX_PS_EVENTS - 1 )] == EV_FIRE_WEAPON ) fired = qtrue;
+	if ( fired && p->hasRL && p->ps.weapon == WP_ROCKET_LAUNCHER && ( !p->rocketInFlight || w->timedPowerups ) ) {
+		vec3_t forward, muzzle;
+		if ( p->rocketInFlight ) {
+			for ( int j = 0; j < 32; j++ ) {
+				if ( p->pendingRockets[j].active ) continue;
+				simSaveRocket( p, &p->pendingRockets[j] );
+				break;
+			}
+		}
+		AngleVectors( p->ps.viewangles, forward, NULL, NULL );
+		/* CalcMuzzlePoint starts from s.pos.trBase, which
+		 * BG_PlayerStateToEntityState has already snapped */
+		muzzle[0] = ( float )( int )p->ps.origin[0];
+		muzzle[1] = ( float )( int )p->ps.origin[1];
+		muzzle[2] = ( float )( int )p->ps.origin[2];
+		muzzle[2] += ( float )p->ps.viewheight;
+		VectorMA( muzzle, 14.0f, forward, muzzle );   /* CalcMuzzlePoint */
+		muzzle[0] = ( float )( int )muzzle[0];          /* SnapVector */
+		muzzle[1] = ( float )( int )muzzle[1];
+		muzzle[2] = ( float )( int )muzzle[2];
+		VectorCopy( muzzle, p->rocketPos );
+		VectorCopy( muzzle, p->rocketStart );
+		/* df_promode's fire_rocket uses 1000 ups (the QVM reads
+		 * df_promode at instruction 6919 and branches to 1000). */
+		VectorScale( forward, 1000.0f, p->rocketVel );
+		p->rocketVel[0] = ( float )( int )p->rocketVel[0];
+		p->rocketVel[1] = ( float )( int )p->rocketVel[1];
+		p->rocketVel[2] = ( float )( int )p->rocketVel[2];
+		p->rocketAge = 0;
+		p->rocketDamage = w->timedPowerups && p->ps.powerups[PW_QUAD] ? 300 : 100;
+		p->rocketInFlight = qtrue;
+		p->rocketPrestep = qtrue;
+		if ( getenv( "PUFFLING_TRACE_ROCKET" ) )
+			printf( "rocket: fire step %d weapon %d origin %.2f %.2f %.2f vel %.1f %.1f %.1f viewheight %d\n",
+				p->steps, p->ps.weapon, (double)(p->rocketPos[0]), (double)(p->rocketPos[1]), (double)(p->rocketPos[2]),
+				(double)(p->rocketVel[0]), (double)(p->rocketVel[1]), (double)(p->rocketVel[2]), p->ps.viewheight );
+	}
+	}
+
+	simStepRocket( w, p );
+	if ( w->timedPowerups ) {
+		simRocket current;
+		simSaveRocket( p, &current );
+		for ( i = 0; i < 32; i++ ) {
+			simRocket *r = &p->pendingRockets[i];
+			if ( !r->active ) continue;
+			simRestoreRocket( p, r );
+			simStepRocket( w, p );
+			simSaveRocket( p, r );
+		}
+		simRestoreRocket( p, &current );
 	}
 
 	/* game-side triggers, applied the way the engine's G_TouchTriggers
@@ -1195,10 +1290,12 @@ void simStep( const simWorld *w, simPlayer *p, const simCmd *cmd ) {
 
 	/* timer triggers: the engine's touch test is a zero-length trace of the
 	 * player box against the trigger brush, equivalent to bounds overlap */
-	if ( w->hasStart && !p->started &&
+	if ( w->hasStart && !p->finished && ( !p->started ||
+		( w->timedPowerups && w->startWaitMs >= 0 && p->steps >= p->startNextTouch ) ) &&
 		simBoxOverlap( p->ps.origin, playerMins, playerMaxs, w->startMins, w->startMaxs ) ) {
 		p->started = qtrue;
 		p->startStep = p->steps;
+		p->startNextTouch = p->steps + ( w->startWaitMs + simStepMs - 1 ) / simStepMs;
 	}
 	if ( w->hasFinish && p->started && !p->finished && !p->dead &&
 		simBoxOverlap( p->ps.origin, playerMins, playerMaxs, w->finishMins, w->finishMaxs ) ) {

@@ -572,6 +572,11 @@ static void writeCfg( const char *work, const tasCourse *course, const plan *pl,
 		else
 			fprintf( f, "set %s\n", fixed[i] );
 	}
+	if ( getenv( "PUFFLING_LOCKSTEP" ) && atoi( getenv( "PUFFLING_LOCKSTEP" ) ) ) {
+		fprintf( f, "set cl_tasLockstep 1\n" );
+		/* Virtual 8 ms frames need no wall-clock render cap. */
+		fprintf( f, "set com_maxfps 0\nset com_maxfpsUnfocused 0\nset com_maxfpsMinimized 0\n" );
+	}
 	/* The private runner's timer adapter accepts only df_promode 0
 	 * ("TAS timer: rules invalid ... pro=1"), so a CPM finish never
 	 * sets cl_tasComplete and the client would wait out the timeout.
@@ -866,6 +871,10 @@ static void writeResult( const gateResult *r, const char *outPath ) {
 	cJSON_AddStringToObject( root, "map", r->course->id );
 	cJSON_AddStringToObject( root, "rules", r->rules ? r->rules : GATE_RULES );
 	cJSON_AddNumberToObject( root, "stepMs", simStepMs );
+	if ( getenv( "PUFFLING_LOCKSTEP" ) && atoi( getenv( "PUFFLING_LOCKSTEP" ) ) )
+		cJSON_AddStringToObject( root, "clock", "private lockstep: one 8 ms server frame per command" );
+	if ( getenv( "PUFFLING_POWERUPS" ) && atoi( getenv( "PUFFLING_POWERUPS" ) ) )
+		cJSON_AddBoolToObject( root, "timedPowerupsModel", 1 );
 	cJSON_AddStringToObject( root, "plan", r->planPath );
 	cJSON_AddStringToObject( root, "planSha256", r->planSha );
 	cJSON_AddNumberToObject( root, "moves", r->planMoves );

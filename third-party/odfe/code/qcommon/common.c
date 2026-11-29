@@ -4148,6 +4148,19 @@ static int Com_ModifyMsec( int msec ) {
 	} else if (com_cameraMode->integer) {
 		msec *= com_timescale->value;
 	}
+	/* Private TAS: one rendered command and one server frame share the
+	 * same clock. Retiming usercmds alone leaves projectiles on wall time,
+	 * so a scheduling hitch can advance a missile twice between commands.
+	 * This only drives the local clock; game movement and missiles still
+	 * execute in the unmodified game VM. Normal/remote play is untouched. */
+	if ( Cvar_VariableIntegerValue( "cl_tasLockstep" )
+		&& *Cvar_VariableString( "cl_tasScript" )
+		&& com_sv_running->integer
+		&& !Cvar_VariableIntegerValue( "net_enabled" )
+		&& Cvar_VariableIntegerValue( "sv_maxclients" ) == 1
+		&& Cvar_VariableIntegerValue( "sv_usercmdStep" ) == 8 ) {
+		msec = 8;
+	}
 
 	// don't let it scale below 1 msec
 	if ( msec < 1 && com_timescale->value) {

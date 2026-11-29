@@ -17,7 +17,9 @@
 #define SIM_STEP_MS 8
 #endif
 
-#define SIM_PMF_WATER 0x8000	/* DeFRaG's water-state pm_flags bit */
+/* Historical name retained for existing plans. The QVM uses 0x8000 as
+ * its CPM selector, including in dry air (see bg_slidemove_cpm.c). */
+#define SIM_PMF_WATER 0x8000
 
 /* The move length. CPM runs the community 8 ms tick (125 fps, pmove_msec
  * 8); every search step uses it. */
@@ -81,6 +83,7 @@ typedef struct {
 	qboolean hasStart, hasFinish;
 	clipHandle_t startHandle, finishHandle;
 	vec3_t startMins, startMaxs, finishMins, finishMaxs;
+	int startWaitMs;         /* trigger_multiple rearm interval */
 	simTeleport teleports[16];
 	int nTeleports;
 	simPush pushes[8];
@@ -102,6 +105,10 @@ typedef struct {
 	qboolean hasEnviroSpawn;
 	vec3_t hasteOrigins[8];   /* item_haste pickups (cpm_1 has four) */
 	int nHaste;
+	/* Opt-in timed powerups and repeated stations (PUFFLING_POWERUPS=1). */
+	qboolean timedPowerups;
+	struct { vec3_t origin; int tag, durationMs, respawnMs; } powerups[24];
+	int nPowerups;
 	/* every timer trigger in entity order: 'S' start, 'C' checkpoint,
 	 * 'F' finish. Checkpoints sharing a target are one checkpoint
 	 * crossed in either of its brushes (cpm_1 passes t3 and t4 twice). */
@@ -110,10 +117,17 @@ typedef struct {
 } simWorld;
 
 typedef struct {
+	qboolean active, prestep;
+	vec3_t pos, velocity, start;
+	int damage, age;
+} simRocket;
+
+typedef struct {
 	playerState_t ps;
 	int steps;              /* SIM_STEP_MS moves since simInitPlayer */
 	qboolean started, finished, dead;
 	int startStep, finishStep;
+	int startNextTouch;
 	int lastTeleport;       /* teleport index the last simStep fired, -1 none.
 	                         * The nav's pad flights read it to know which
 	                         * destination the game really sent the runner to. */
@@ -122,6 +136,10 @@ typedef struct {
 	int teleportIndex;      /* which teleport that was */
 	int hasteMask;          /* item_haste pickups touched, bit i = world haste i */
 	int rlNext[8];          /* step each launcher is back from its respawn; 0 = there */
+	int powerupNext[24];
+	int rocketDamage;        /* damage captured when the missile is fired */
+	int rocketAge;
+	simRocket pendingRockets[32];
 	int healthNext[16];     /* the same for each health item */
 	int healthMs;           /* ClientTimerActions' residual: health over 100
 	                         * decays one point a second */
@@ -135,7 +153,8 @@ typedef struct {
 	                         * velocity, the world did not eat it. */
 	/* weapon state: the rocket launcher and envirosuit pickups, and
 	 * one projectile in flight (the refire rate is 800 ms, so one at
-	 * a time covers every rocket jump the search can make). The
+	 * a time covers the legacy hop search). The opt-in powerup path also
+	 * retains up to 32 older projectiles in pendingRockets. The
 	 * explosion applies id's G_RadiusDamage knockback: up to 500 ups
 	 * of impulse from a point-blank hit, mostly upward because the
 	 * push direction is raised 24 units above the explosion-to-runner
