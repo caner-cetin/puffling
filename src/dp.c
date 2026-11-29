@@ -19,9 +19,12 @@
 #include <math.h>
 #include <pthread.h>
 
-#define DP_WINDOW 2
-#define DP_TABLE 65536
-#define DP_ACTIONS 200
+constexpr int DP_WINDOW = 2;
+constexpr int DP_TABLE = 65536;
+constexpr int DP_ACTIONS = 200;
+static_assert( DP_WINDOW > 0, "the DP advances by at least one tick" );
+static_assert( DP_TABLE > 0, "the DP hash needs a positive table size" );
+static_assert( DP_ACTIONS > 0, "the DP expansion needs at least one action" );
 
 /* parallel expansion: each worker owns a contiguous parent range and a
  * private child buffer; the merge phase walks threads in order, so the

@@ -18,7 +18,8 @@ typedef struct {
 	float yaw;
 } followCand;
 
-#define FOLLOW_MAX_CAND 256
+[[maybe_unused]] constexpr int FOLLOW_MAX_CAND = 256;
+static_assert( FOLLOW_MAX_CAND > 0, "the follower needs at least one candidate" );
 
 typedef struct {
 	const char *refPath;        /* five-column x y z vx vy line, one segment */

@@ -115,7 +115,8 @@ float searchBaseline( const simWorld *w, baselineKind kind, const beamCfg *cfg, 
 
 /* ---- beam search, flat and gate-based course variants ---- */
 
-#define MAX_ACTIONS 64
+constexpr int MAX_ACTIONS = 64;
+static_assert( MAX_ACTIONS > 0, "the search needs at least one action" );
 
 typedef struct {
 	simPlayer state;

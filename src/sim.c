@@ -37,7 +37,8 @@ typedef struct {
 	int contents, surfaceFlags, entityNum;
 	float closing;
 } simCand;
-#define SIM_CAND_MAX 16
+constexpr int SIM_CAND_MAX = 16;
+static_assert( SIM_CAND_MAX > 0, "the contact buffer needs at least one slot" );
 static thread_local simCand simCands[SIM_CAND_MAX];
 static thread_local int simCandCount;
 

@@ -12,6 +12,13 @@
 #include "cm_public.h"
 #include "bg_public.h"
 #include "cpm.h"
+#include <limits.h>
+
+/* The simulator writes engine structures and reads QVM-shaped state; these
+ * are the layout assumptions its byte-level state files and traces rely on. */
+static_assert( sizeof( float ) == 4, "the simulator assumes 32-bit floats" );
+static_assert( sizeof( int ) == 4, "the simulator assumes 32-bit ints" );
+static_assert( CHAR_BIT == 8, "the simulator assumes 8-bit bytes" );
 
 #ifndef SIM_STEP_MS
 #define SIM_STEP_MS 8

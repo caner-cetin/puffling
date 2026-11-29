@@ -6,7 +6,8 @@
 #include "platforms.h"
 #include <stddef.h>
 
-#define PLAT_MAX_LEVELS 12
+[[maybe_unused]] constexpr int PLAT_MAX_LEVELS = 12;
+static_assert( PLAT_MAX_LEVELS > 0, "a column needs at least one level" );
 #define PLAT_BOX_HALF 15.0f
 #define PLAT_STEP 18.0f
 #define PLAT_JUMP_RISE 45.0f     /* 270 vz against 800 gravity: 45.6 */
