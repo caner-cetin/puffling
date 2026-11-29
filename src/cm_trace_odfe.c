@@ -14,8 +14,20 @@
 #include "cm_local.h"
 
 /* per-trace visit stamp, thread-local: the offline simulator steps pmove
- * instances in parallel through the same collision model. */
+ * instances in parallel through the same collision model. The marks it
+ * writes (brush and patch checkcount) are shared, so two threads whose
+ * counters reach the same value would skip each other's brushes and miss
+ * walls. Each thread therefore owns one residue modulo CM_STAMP_STRIDE and
+ * steps by the stride: no two threads ever write the same value, and zero
+ * (the unvisited mark) is never a stamp. */
+#define CM_STAMP_STRIDE 64
 __thread int cmStamp = 0;
+static int cmNextResidue = 0;
+static void CM_NextStamp( void ) {
+	if ( !cmStamp )
+		cmStamp = 1 + __atomic_fetch_add( &cmNextResidue, 1, __ATOMIC_RELAXED ) % ( CM_STAMP_STRIDE - 1 );
+	cmStamp = ( int )( ( unsigned int )cmStamp + CM_STAMP_STRIDE );
+}
 
 // always use bbox vs. bbox collision and never capsule vs. bbox or vice versa
 //#define ALWAYS_BBOX_VS_BBOX
@@ -419,12 +431,12 @@ static void CM_PositionTest( traceWork_t *tw ) {
 	ll.lastLeaf = 0;
 	ll.overflowed = qfalse;
 
-	cmStamp++;
+	CM_NextStamp();
 
 	CM_BoxLeafnums_r( &ll, 0 );
 
 
-	cmStamp++;
+	CM_NextStamp();
 
 	// test the contents of the leafs
 	for (i=0 ; i < ll.count ; i++) {
@@ -1146,7 +1158,7 @@ static void CM_Trace( trace_t *results, const vec3_t start, const vec3_t end, co
 
 	cmod = CM_ClipHandleToModel( model );
 
-	cmStamp++;		// for multi-check avoidance
+	CM_NextStamp();		// for multi-check avoidance
 
 	c_traces++;				// for statistics, may be zeroed
 
