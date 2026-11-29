@@ -43,3 +43,6 @@ data/segments/
 
 # External game data (or the symlink to it).
 gamedata
+
+# Python bytecode from the local tool wrappers.
+__pycache__/

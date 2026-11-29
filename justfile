@@ -70,6 +70,32 @@ tas-ruler map='tatmt-s1': tas-sim
     mkdir -p build/plans \
       && ./build/release/puffling ruler build/data/{{map}}.bsp --out build/plans/auto-{{map}}.txt
 
+# No demo needed. Sim times only: gate the result.
+# Example: just tas-iterate bull-highway build/plans/x.tas --rounds 4
+# Self-ruler loop: ruler from the best plan, cut lattice, optim, keep faster
+tas-iterate map seed *args: tas-sim
+    tools/iterate.sh {{map}} {{seed}} {{args}}
+
+# Writes build/plans/<map>/csv/<plan>.csv and <plan>.contacts.csv.
+# A plan's rows and contacts as CSV for the SQL queries, arc along the ruler
+tas-csv map plan ruler: tas-sim
+    mkdir -p build/plans/{{map}}/csv \
+      && ./build/release/puffling rollout build/data/{{map}}.bsp {{plan}} --ruler {{ruler}} \
+           --csv build/plans/{{map}}/csv/$(basename {{plan}} .tas).csv | tail -1 \
+      && ./build/release/puffling contacts build/data/{{map}}.bsp {{plan}} --ruler {{ruler}} \
+           --csv build/plans/{{map}}/csv/$(basename {{plan}} .tas).contacts.csv | tail -1
+
+# Example: just tas-sql lead a=build/plans/m/csv/x.csv b=build/plans/m/csv/y.csv
+# Run queries/<query>.sql through DuckDB, name=value pairs as its variables
+tas-sql query *args:
+    tools/sql.sh {{query}} {{args}}
+
+# PROFILE_HOT=1 also times every simStep. Example:
+# just tas-profile s1 lattice build/data/tatmt-s1.bsp --ruler R --time 30
+# Profile a puffling command with Tracy, headless; zones by self time
+tas-profile name *args:
+    tools/profile.sh {{name}} {{args}}
+
 # Compare a sim plan against an engine run's per-command trace.
 tas-compare plan csv map='tatmt-s1': tas-sim
     ./build/release/puffling compare build/data/{{map}}.bsp {{plan}} {{csv}}
