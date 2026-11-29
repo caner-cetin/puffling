@@ -1,0 +1,4 @@
+world build/data/cpm_1.bsp checksum 1522274433 physics cpm spawn 80.0 672.0 24.0 yaw 0.0
+start trigger 1407.0..1425.0 447.0..897.0 -1.0..449.0
+finish trigger 127.0..257.0 511.0..833.0 655.0..1089.0
+rolled 440 moves (3520 ms): pos 412.72 15.13 24.12 speed 346.00 started 0 finished 0 dead 0

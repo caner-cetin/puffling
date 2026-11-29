@@ -41,6 +41,13 @@ tas-gate-build:
 tas-test: tas-sim
     ./build/release/puffling_tests
 
+# Deterministic pre-commit gate: clean Release build without PGO or ccache,
+# zero-warning check, Unity/CTest, and cpm_1 CLI goldens. The map cases are
+# skipped when build/data/cpm_1.bsp is absent. --update-golden rewrites the
+# tracked outputs in fixtures/golden/.
+check *args:
+    tools/check.sh {{args}}
+
 # --- data ---
 
 # Extract a BSP from the prepared game data into build/data/ (never tracked).

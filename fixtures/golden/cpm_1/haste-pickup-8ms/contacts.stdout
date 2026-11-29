@@ -1,0 +1,9 @@
+world build/data/cpm_1.bsp checksum 1522274433 physics cpm spawn 80.0 672.0 24.0 yaw 0.0
+start trigger 1407.0..1425.0 447.0..897.0 -1.0..449.0
+finish trigger 127.0..257.0 511.0..833.0 655.0..1089.0
+  wall    move  343 t  2744 pre arc     -1 at 140 284 24  n (0.71 0.71 0.00) loss   246 closing   246  speed  416 ->  335  pm   0 contents 00000001 surf 0000
+  wall    move  439 t  3512 pre arc     -1 at 410 15 24  n (0.00 1.00 0.00) loss   355 closing   355  speed  502 ->  355  pm   0 contents 00000001 surf 0000
+contacts: 240 moves, 240 with a blocking contact
+  classes: floor 142 wall 2 graze 96
+  slams: contact classifier 2, old speed heuristic 0
+  run did not finish (started 0 finished 0 dead 0)

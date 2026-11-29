@@ -1,0 +1,4 @@
+world build/data/cpm_1.bsp checksum 1522274433 physics cpm spawn 80.0 672.0 24.0 yaw 0.0
+start trigger 1407.0..1425.0 447.0..897.0 -1.0..449.0
+finish trigger 127.0..257.0 511.0..833.0 655.0..1089.0
+rest state after settle: 80.00 672.00 24.12 vy 0.00 speed 0.00 grounded 1
