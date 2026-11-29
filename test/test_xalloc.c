@@ -12,6 +12,18 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+/* The alloc_size attributes must reach the compiler, not just document the
+ * contract.  These fold the exact byte counts even when the wrapper is not
+ * inlined; without the attributes __builtin_object_size is (size_t)-1. */
+_Static_assert( __builtin_object_size( xmalloc( 64 ), 0 ) == 64,
+	"xmalloc allocation size is not visible" );
+_Static_assert( __builtin_object_size( xmallocarray( 4, 8 ), 0 ) == 32,
+	"xmallocarray allocation size is not visible" );
+_Static_assert( __builtin_object_size( xcalloc( 4, 8 ), 0 ) == 32,
+	"xcalloc allocation size is not visible" );
+_Static_assert( __builtin_object_size( xreallocarray( NULL, 4, 8 ), 0 ) == 32,
+	"xreallocarray allocation size is not visible" );
+
 static void testNormalAllocation( void ) {
 	char *p = xmalloc( 64 );
 	int *q;
