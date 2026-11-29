@@ -301,7 +301,7 @@ static int tbActions( const tbeamCfg *cfg, const simPlayer *p, tbLink *out ) {
 static void *tbWorker( void *arg ) {
 	tbJob *job = ( tbJob * )arg;
 	int i, a;
-	extern _Thread_local int cmStamp;
+	extern thread_local int cmStamp;
 	if ( job->tid > 0 ) cmStamp = ( int )( ( job->tid + 1 ) << 28 );
 	job->count = 0;
 	for ( i = job->from; i < job->to; i++ ) {

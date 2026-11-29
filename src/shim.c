@@ -19,7 +19,7 @@
 void trap_SnapVector( float *v );
 void BotDrawDebugPolygons( void ( *drawPoly )( int color, int numPoints, float *points ), int value );
 int simModelTriggerBoxes( clipHandle_t handle, vec3_t *mins, vec3_t *maxs, int max );
-extern _Thread_local int simSnapFragile;
+extern thread_local int simSnapFragile;
 extern float simSnapMargin;
 
 /* ---- hunk: bump allocator, never freed, matches engine usage in cm_load ---- */
@@ -165,7 +165,7 @@ void Com_Error( errorParm_t code, const char *fmt, ... ) {
 /* The engine's game syscall G_SNAPVECTOR calls Q_SnapVector; on non-SSE
  * platforms that is round() (half away from zero). This is the QVM velocity
  * snap pmove ends with, so it must match exactly. */
-_Thread_local int simSnapFragile;
+thread_local int simSnapFragile;
 float simSnapMargin = 0.02f;   /* on by default: a plan that steps on a .5 tie is a coin flip in the engine */
 
 void trap_SnapVector( float *v ) {

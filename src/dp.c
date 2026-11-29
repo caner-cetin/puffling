@@ -124,7 +124,7 @@ static void *dpWorker( void *arg ) {
 	int i, a;
 	/* each worker owns a high-bit range of the collision stamp so
 	 * parallel traces never read each other's visit marks */
-	extern _Thread_local int cmStamp;
+	extern thread_local int cmStamp;
 	if ( ( intptr_t ) job->tid > 0 )
 		cmStamp = ( int )( ( ( intptr_t ) job->tid + 1 ) << 28 );
 	for ( i = job->from; i < job->to; i++ ) {

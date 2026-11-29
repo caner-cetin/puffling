@@ -22,7 +22,7 @@ float simSlamSpeed = 150.0f;
 /* the pmove's velocity during the trace callback: read for the closing
  * speed, never written. NULL means the trace is not a pmove move (a
  * probe from the tool, the rocket flight), so it records no contact. */
-static _Thread_local const playerState_t *simTracePs;
+static thread_local const playerState_t *simTracePs;
 
 /* every blocking trace of the last step, in call order. The pmove makes
  * at most about eleven per step (ground, four slide bumps, three step-up
@@ -38,11 +38,11 @@ typedef struct {
 	float closing;
 } simCand;
 #define SIM_CAND_MAX 16
-static _Thread_local simCand simCands[SIM_CAND_MAX];
-static _Thread_local int simCandCount;
+static thread_local simCand simCands[SIM_CAND_MAX];
+static thread_local int simCandCount;
 
-_Thread_local simContact simStepContact;
-_Thread_local simContact simLastContact;
+thread_local simContact simStepContact;
+thread_local simContact simLastContact;
 
 static void simRecordContact( const trace_t *tr ) {
 	simCand *c;

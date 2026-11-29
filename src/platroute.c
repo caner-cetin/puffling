@@ -30,7 +30,7 @@
 #include <math.h>
 #include <pthread.h>
 
-extern _Thread_local int cmStamp;
+extern thread_local int cmStamp;
 
 static const float speedLadder[] = {
 	320, 400, 480, 560, 640, 720, 800, 900, 1000, 1100, 1200, 1350, 1500, 1650, 1800, 2000, 2250, 2500

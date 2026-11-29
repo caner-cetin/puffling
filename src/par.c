@@ -10,7 +10,7 @@
  * start, so parallel traces never read another thread's marks. The pool
  * lives for the whole process, so a worker's stamp keeps increasing and
  * old marks always sit below it. */
-extern _Thread_local int cmStamp;
+extern thread_local int cmStamp;
 
 #define PAR_MAX 8
 

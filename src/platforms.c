@@ -27,7 +27,7 @@
 #include <math.h>
 #include <pthread.h>
 
-extern _Thread_local int cmStamp;
+extern thread_local int cmStamp;
 
 static const int dirX[PLAT_DIRS] = { 1, 0, -1, 0 };
 static const int dirY[PLAT_DIRS] = { 0, 1, 0, -1 };
