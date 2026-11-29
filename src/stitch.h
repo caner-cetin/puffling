@@ -120,7 +120,10 @@ int hopGraphRollSide( const simWorld *w, const refPoint *refs, const float *arc,
 #define HOP_JUMP_WALK 4   /* never jump, no air pre-press: a short ground
                            * run along the ruler, for a lip that must be
                            * rounded on foot (the lattice's --walk-hop) */
-/* the same hop with an explicit jump mode (HOP_JUMP_* constants) */
+/* the same hop with an explicit jump mode (HOP_JUMP_* constants).
+ * refs and arc are the loaded ruler (stitchLoadLine/stitchBuildArc), and
+ * every caller rejects refCount <= 0 before rolling: the aim path is live
+ * on every tick. */
 int hopGraphRollMode( const simWorld *w, const refPoint *refs, const float *arc,
 	int refCount, float look, simPlayer *p, float offset, int sideForce,
 	int jumpMode, int tickCap, plan *out, int *tookOff );

@@ -353,7 +353,12 @@ int runOptim( const simWorld *w, const char *planPath, const char *hopsPath,
 		free( genes );
 		return -1;
 	}
+	/* the check above and the checked allocators make refs/arc valid and
+	 * refCount a positive index for every hop roll below. */
+	__builtin_assume( refCount > 0 );
+	__builtin_assume( refs != NULL );
 	arc = stitchBuildArc( refs, refCount );
+	__builtin_assume( arc != NULL );
 	hopPrepare( w );
 
 	/* the root: the plan's own first prefix-ticks moves, as the lattice

@@ -390,11 +390,24 @@ static int beamRun( const simWorld *w, const beamCfg *cfg, plan *out, int *runMs
 	parPool *poolPtr = parShared();
 	beamJob job;
 
+	/* a zero width cannot hold the root and a negative horizon cannot
+	 * index the per-layer links; the CLI used to reach both unchecked. */
+	if ( cfg->beamWidth < 1 || cfg->totalTicks < 1 ) {
+		fprintf( stderr, "puffling: beam needs a positive width and tick count\n" );
+		return -1;
+	}
+	__builtin_assume( cfg->beamWidth >= 1 );
+	__builtin_assume( cfg->totalTicks >= 1 );
 	memset( &job, 0, sizeof( job ) );
 	nThreads = parThreads( poolPtr );
 	if ( nThreads > cfg->beamWidth ) nThreads = cfg->beamWidth;
 	if ( nThreads < 1 ) nThreads = 1;
+	if ( nThreads > BEAM_MAX_THREADS ) nThreads = BEAM_MAX_THREADS;
+	/* the clamps above keep the split on live workers and inside the
+	 * fixed per-thread candidate arrays. */
+	__builtin_assume( nThreads >= 1 && nThreads <= BEAM_MAX_THREADS );
 	chunk = ( cfg->beamWidth + nThreads - 1 ) / nThreads;
+	__builtin_assume( chunk >= 1 && chunk <= cfg->beamWidth );
 	bufCap = ( ( size_t )chunk + 1 ) * MAX_ACTIONS;
 	for ( jt = 0; jt < nThreads; jt++ ) {
 		job.kids[jt] = xmallocarray( bufCap, nodeSize );

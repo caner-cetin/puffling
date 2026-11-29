@@ -287,6 +287,12 @@ int hopGraphRollMode( const simWorld *w, const refPoint *refs, const float *arc,
 	int refCount, float look, simPlayer *p, float offset, int sideForce,
 	int jumpMode, int tickCap, plan *out, int *tookOff ) {
 	int used;
+	/* every caller (the lattice, optim and the hop searches) loads the
+	 * ruler first and rejects refCount <= 0; the per-tick aim test below
+	 * is therefore always on. */
+	__builtin_assume( refs != NULL );
+	__builtin_assume( arc != NULL );
+	__builtin_assume( refCount > 0 );
 	PROF_ZONE( zone, "hop roll" );
 	used = hopGraphRollModeBody( w, refs, arc, refCount, look, p, offset, sideForce,
 		jumpMode, tickCap, out, tookOff );
@@ -668,13 +674,20 @@ int searchHops( const simWorld *w, const char *refPath, int layerCap,
 	headingStep = 60 / ( headings - 1 );
 	if ( layerCap <= 0 || layerCap > HOP_MAX_STATES ) layerCap = 256;
 	if ( look <= 0 ) look = 420.0f;
+	__builtin_assume( headings >= 3 );
+	__builtin_assume( layerCap >= 1 && layerCap <= HOP_MAX_STATES );
 
 	refCount = stitchLoadLine( refPath, w, &refs );
 	if ( refCount <= 0 ) {
 		fprintf( stderr, "puffling: cannot load ruler %s\n", refPath );
 		return -1;
 	}
+	/* the check above and the checked allocators make refs/arc valid and
+	 * refCount a positive index for every projection below. */
+	__builtin_assume( refCount > 0 );
+	__builtin_assume( refs != NULL );
 	arc = stitchBuildArc( refs, refCount );
+	__builtin_assume( arc != NULL );
 
 	cur = malloc( HOP_MAX_STATES * sizeof( hopState ) );
 	kid = malloc( ( size_t )HOP_MAX_STATES * 8 * sizeof( hopState ) );

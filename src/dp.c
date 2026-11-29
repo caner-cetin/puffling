@@ -263,8 +263,14 @@ int searchDP( const simWorld *w, const char *refPath, int maxTicks, int layerCap
 		fprintf( stderr, "puffling: cannot load refs %s\n", refPath );
 		return -1;
 	}
+	/* the count check above and the checked allocators make every
+	 * arc[refCount - 1] and refs[] access below valid. */
+	__builtin_assume( refCount > 0 );
+	__builtin_assume( refs != NULL );
 	arc = stitchBuildArc( refs, refCount );
+	__builtin_assume( arc != NULL );
 	if ( layerCap <= 0 || layerCap > 4096 ) layerCap = 512;
+	__builtin_assume( layerCap >= 1 && layerCap <= 4096 );
 	if ( speedW < 0 ) speedW = 0.2f;
 	dpFine = fine;
 	dpKeyHeight = 1;
@@ -318,6 +324,8 @@ int searchDP( const simWorld *w, const char *refPath, int maxTicks, int layerCap
 		}
 		if ( curCount < nThreads ) nThreads = curCount;
 		if ( nThreads < 1 ) nThreads = 1;
+		/* 1..32 after the two clamps; jobs[] and tid[] hold 32. */
+		__builtin_assume( nThreads >= 1 && nThreads <= 32 );
 		{
 			int chunk = ( curCount + nThreads - 1 ) / nThreads;
 			int started[32] = { 0 };

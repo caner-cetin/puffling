@@ -633,7 +633,13 @@ static void tbWriteState( const simPlayer *p, const char *path ) {
 int tbeamRun( const tbeamCfg *cfg, const simPlayer *start, plan *out, simPlayer *end ) {
 	int width = cfg->width > 0 ? cfg->width : 1024;
 	int threads = cfg->threads > 0 && cfg->threads <= TB_MAX_THREADS ? cfg->threads : 8;
-	int maxKids = width * TB_MAX_ACTIONS;
+	int maxKids;
+	/* both clamps ran above: the arrays below are sized by a positive
+	 * width, and the worker ids index the pool's TB_MAX_THREADS slots. */
+	__builtin_assume( width > 0 );
+	__builtin_assume( threads >= 1 && threads <= TB_MAX_THREADS );
+	maxKids = width * TB_MAX_ACTIONS;
+	__builtin_assume( maxKids >= TB_MAX_ACTIONS );
 	simPlayer *cur = xmallocarray( ( size_t )width, sizeof( simPlayer ) );
 	simPlayer *next = xmallocarray( ( size_t )width, sizeof( simPlayer ) );
 	tbKid *kids = xmallocarray( ( size_t )maxKids, sizeof( tbKid ) );

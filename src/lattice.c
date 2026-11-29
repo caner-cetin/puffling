@@ -849,7 +849,12 @@ static int latticeMergeVisit( archive *a, int index, void *vctx ) {
 		fprintf( stderr, "lattice: cannot load ruler %s\n", ruler );
 		return -1;
 	}
+	/* stitchLoadLine returned a positive count, and both buffers come from
+	 * the checked allocators: every arc[refCount - 1] below is valid. */
+	__builtin_assume( refCount > 0 );
+	__builtin_assume( refs != NULL );
 	arc = stitchBuildArc( refs, refCount );
+	__builtin_assume( arc != NULL );
 
 	if ( latticeChildRoot ) {
 		/* a portfolio child: the parent's windup, already rolled */
@@ -939,6 +944,9 @@ static int latticeMergeVisit( archive *a, int index, void *vctx ) {
 		pres[cfg->windup] = tmp;
 		rootCount = 1;
 	}
+	/* every branch above either produced at least one root or jumped to
+	 * done (the prefix and windup fan both check their count). */
+	__builtin_assume( rootCount >= 1 && rootCount <= LATTICE_MAX_ROOTS );
 	root = roots[0];
 	/* The windup prefix is rolled before the search, so the search cannot
 	 * reject a slam it contains. With a hard reject, refuse a prefix that
@@ -1123,6 +1131,17 @@ static int latticeMergeVisit( archive *a, int index, void *vctx ) {
 	if ( cfg->walkHop > 0 && jmCount < 6 ) jumpModeList[jmCount++] = HOP_JUMP_WALK;
 	if ( jmCount == 0 ) jumpModeList[jmCount++] = HOP_JUMP_AUTO;
 	sideCount = cfg->sides ? 2 : 1;
+	/* the clamps just above fix the ranges the expansion loops assume:
+	 * headingCount 3..32 fits offsets[32], maxHops 1..8 indexes the
+	 * per-task hop arrays, jmCount is at most the six jump-mode slots,
+	 * and tickCap is at least 16 for every hop roll. */
+	__builtin_assume( headingCount >= 3 && headingCount <= 32 );
+	__builtin_assume( tickCap >= 16 );
+	__builtin_assume( maxHops >= 1 && maxHops <= 8 );
+	__builtin_assume( jmCount >= 1 && jmCount <= 6 );
+	__builtin_assume( sideCount >= 1 && sideCount <= 2 );
+	__builtin_assume( bucket > 0.05f );
+	__builtin_assume( endBand > 0.0f );
 	finishArc = arc[refCount - 1];
 	if ( w->hasStart ) {
 		vec3_t center;
@@ -1201,6 +1220,9 @@ static int latticeMergeVisit( archive *a, int index, void *vctx ) {
 	if ( arena.cap < 1024 ) arena.cap = 1024;
 	if ( arena.cap > LATTICE_CHUNK * LATTICE_MAX_CHUNKS )
 		arena.cap = LATTICE_CHUNK * LATTICE_MAX_CHUNKS;
+	/* the arena cap is clamped to a chunk-aligned range before the first
+	 * allocation; arenaAlloc only ever compares against this cap. */
+	__builtin_assume( arena.cap >= 1024 && arena.cap <= LATTICE_CHUNK * LATTICE_MAX_CHUNKS );
 
 	for ( i = 0; i < rootCount; i++ ) {
 		latticeNode *rn;
@@ -1246,6 +1268,9 @@ static int latticeMergeVisit( archive *a, int index, void *vctx ) {
 		/* the per-expansion slots: every (heading, side, jump mode)
 		 * chain, maxHops states each */
 		int capTasks = headingCount * sideCount * jmCount, k;
+		/* 3..32 headings x 1..2 sides x 1..6 jump modes: the task slots
+		 * cannot be empty and fit the fixed offsets[] table. */
+		__builtin_assume( capTasks > 0 && capTasks <= 32 * 2 * 6 );
 		rollTasks = calloc( ( size_t )capTasks, sizeof( *rollTasks ) );
 		rollHops = calloc( ( size_t )capTasks * ( size_t )maxHops, sizeof( *rollHops ) );
 		for ( k = 0; k < capTasks; k++ ) rollTasks[k].hops = rollHops + ( size_t )k * ( size_t )maxHops;
