@@ -112,6 +112,16 @@ tas-sql query *args:
 tas-profile name *args:
     tools/profile.sh {{name}} {{args}}
 
+# Collision-trace counters for one command (diagnostic build, PGO off):
+# counts CM_BoxTrace/CM_Trace calls, tree nodes, leaf visits, leaf brush and
+# surface entries, brush/patch tests and back-to-back repeated queries, then
+# prints the summary to stderr at exit. Example:
+# just tas-trace-stats lattice build/data/tatmt-s1.bsp --ruler R --max-states 5000
+tas-trace-stats *args:
+    cmake -S . -B build/trace-stats -DCMAKE_BUILD_TYPE=Release -DPUFFLING_PGO_PROFILE= -DPUFFLING_TRACE_STATS=ON
+    cmake --build build/trace-stats -j8 --target puffling
+    PUFFLING_TRACE_STATS=1 build/trace-stats/puffling {{args}}
+
 # Compare a sim plan against an engine run's per-command trace.
 tas-compare plan csv map='tatmt-s1': tas-sim
     ./build/release/puffling compare build/data/{{map}}.bsp {{plan}} {{csv}}

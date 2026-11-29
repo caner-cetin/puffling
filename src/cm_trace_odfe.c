@@ -3,13 +3,23 @@
 // cm_trace_odfe.c -- the vendored oDFe collision trace, for puffling and the
 // CPM gate.
 //
-// This is third-party/odfe/code/qcommon/cm_trace.c with one change: the
-// per-trace visit counter is cmStamp, thread-local, instead of oDFe's
-// global counter in cm.checkcount. The offline searches step pmove
-// instances in parallel through the same collision model, and a shared
-// counter let one worker read another's visit marks, changing trace
-// results. The arithmetic, including the double-precision plane tests, is
-// oDFe's.
+// This is third-party/odfe/code/qcommon/cm_trace.c with four deliberate
+// changes. The arithmetic, including the double-precision plane tests and
+// the traversal order, is oDFe's:
+//
+//   - the per-trace visit counter is cmStamp, thread-local, instead of
+//     oDFe's global counter in cm.checkcount. The offline searches step
+//     pmove instances in parallel through the same collision model, and a
+//     shared counter let one worker read another's visit marks, changing
+//     trace results. The mark is copied into traceWork_t once per trace;
+//   - the BSP walk is iterative, with the original recursion kept only for
+//     a tree deeper than the explicit frame stack;
+//   - traceWork_t setup is filled lazily: only the trace result is zeroed,
+//     and the box-corner table and capsule fields are built when a brush,
+//     patch or capsule test actually reads them;
+//   - an optional PUFFLING_TRACE_STATS build counts the trace work.
+//
+// Results stay byte-identical; the gate and the CLI goldens compare them.
 
 #include "cm_local.h"
 
@@ -23,11 +33,90 @@
 #define CM_STAMP_STRIDE 64
 __thread int cmStamp = 0;
 static int cmNextResidue = 0;
-static void CM_NextStamp( void ) {
+static int CM_NextStamp( void ) {
 	if ( !cmStamp )
 		cmStamp = 1 + __atomic_fetch_add( &cmNextResidue, 1, __ATOMIC_RELAXED ) % ( CM_STAMP_STRIDE - 1 );
 	cmStamp = ( int )( ( unsigned int )cmStamp + CM_STAMP_STRIDE );
+	return cmStamp;
 }
+
+#ifdef PUFFLING_TRACE_STATS
+/* Diagnostic build only (PUFFLING_TRACE_STATS=ON). Per-trace work is
+ * accumulated in traceWork_t without atomics; one relaxed add per trace
+ * flushes it, so the counts stay exact across worker threads and the
+ * counters do not become the hot path they are measuring. The summary is
+ * printed to stderr at exit only when PUFFLING_TRACE_STATS=1 is in the
+ * environment. The default build compiles none of this. */
+static unsigned long long traceStatBoxTraces;
+static unsigned long long traceStatTraces;
+static unsigned long long traceStatCapsule;
+static unsigned long long traceStatPosition;
+static unsigned long long traceStatNodes;
+static unsigned long long traceStatLeafs;
+static unsigned long long traceStatLeafBrushEntries;
+static unsigned long long traceStatLeafSurfaceEntries;
+static unsigned long long traceStatBrushes;
+static unsigned long long traceStatPatches;
+static unsigned long long traceStatRepeats;
+
+typedef struct {
+	vec3_t	start, end, mins, maxs;
+	int		model;
+	int		mask;
+	int		capsule;
+} traceStatQuery;
+static __thread traceStatQuery traceStatLast;
+static __thread int traceStatHaveLast;
+
+static void traceStatAdd( unsigned long long *counter, unsigned long long n ) {
+	if ( n )
+		__atomic_fetch_add( counter, n, __ATOMIC_RELAXED );
+}
+
+static void traceStatNoteQuery( const vec3_t start, const vec3_t end,
+	const vec3_t mins, const vec3_t maxs, int model, int brushmask, qboolean capsule ) {
+	traceStatQuery q;
+	VectorCopy( start, q.start );
+	VectorCopy( end, q.end );
+	VectorCopy( mins ? mins : vec3_origin, q.mins );
+	VectorCopy( maxs ? maxs : vec3_origin, q.maxs );
+	q.model = model;
+	q.mask = brushmask;
+	q.capsule = capsule ? 1 : 0;
+	if ( traceStatHaveLast && !memcmp( &q, &traceStatLast, sizeof( q ) ) )
+		traceStatAdd( &traceStatRepeats, 1 );
+	traceStatLast = q;
+	traceStatHaveLast = 1;
+}
+
+static void traceStatsFlush( const traceWork_t *tw ) {
+	traceStatAdd( &traceStatNodes, ( unsigned long long )tw->st_nodes );
+	traceStatAdd( &traceStatLeafs, ( unsigned long long )tw->st_leafs );
+	traceStatAdd( &traceStatLeafBrushEntries, ( unsigned long long )tw->st_leafbrush );
+	traceStatAdd( &traceStatLeafSurfaceEntries, ( unsigned long long )tw->st_leafsurface );
+	traceStatAdd( &traceStatBrushes, ( unsigned long long )tw->st_brushes );
+	traceStatAdd( &traceStatPatches, ( unsigned long long )tw->st_patches );
+}
+
+static void traceStatsReport( void ) {
+	const char *env = getenv( "PUFFLING_TRACE_STATS" );
+	if ( !env || !*env || !strcmp( env, "0" ) )
+		return;
+	fprintf( stderr, "trace-stats: CM_BoxTrace %llu, CM_Trace %llu (capsule %llu, position %llu)\n",
+		traceStatBoxTraces, traceStatTraces, traceStatCapsule, traceStatPosition );
+	fprintf( stderr, "trace-stats: nodes %llu, leafs %llu, leaf brush entries %llu, leaf surface entries %llu\n",
+		traceStatNodes, traceStatLeafs, traceStatLeafBrushEntries, traceStatLeafSurfaceEntries );
+	fprintf( stderr, "trace-stats: brush tests %llu, patch tests %llu, back-to-back repeated CM_BoxTrace %llu\n",
+		traceStatBrushes, traceStatPatches, traceStatRepeats );
+	fprintf( stderr, "trace-stats: map surfaces %d, map patches %d\n",
+		cm.numSurfaces, cm.numPatches );
+}
+
+__attribute__(( constructor ))
+static void traceStatsInit( void ) {
+	atexit( traceStatsReport );
+}
+#endif
 
 // always use bbox vs. bbox collision and never capsule vs. bbox or vice versa
 //#define ALWAYS_BBOX_VS_BBOX
@@ -147,6 +236,55 @@ static float SquareRootFloat(float number) {
 
 
 /*
+================
+CM_EnsureOffsets
+
+tw.offsets[signbits] is the corner of the swept box nearest the plane. It is
+only read by brush and patch plane tests, which most traces never reach, so
+build it on the first test instead of on every trace. The values and their
+order are the ones CM_Trace used to write unconditionally.
+================
+*/
+static void CM_EnsureOffsets( traceWork_t *tw ) {
+	if ( tw->sphere.use || tw->offsetsReady ) {
+		return;
+	}
+	tw->offsets[0][0] = tw->size[0][0];
+	tw->offsets[0][1] = tw->size[0][1];
+	tw->offsets[0][2] = tw->size[0][2];
+
+	tw->offsets[1][0] = tw->size[1][0];
+	tw->offsets[1][1] = tw->size[0][1];
+	tw->offsets[1][2] = tw->size[0][2];
+
+	tw->offsets[2][0] = tw->size[0][0];
+	tw->offsets[2][1] = tw->size[1][1];
+	tw->offsets[2][2] = tw->size[0][2];
+
+	tw->offsets[3][0] = tw->size[1][0];
+	tw->offsets[3][1] = tw->size[1][1];
+	tw->offsets[3][2] = tw->size[0][2];
+
+	tw->offsets[4][0] = tw->size[0][0];
+	tw->offsets[4][1] = tw->size[0][1];
+	tw->offsets[4][2] = tw->size[1][2];
+
+	tw->offsets[5][0] = tw->size[1][0];
+	tw->offsets[5][1] = tw->size[0][1];
+	tw->offsets[5][2] = tw->size[1][2];
+
+	tw->offsets[6][0] = tw->size[0][0];
+	tw->offsets[6][1] = tw->size[1][1];
+	tw->offsets[6][2] = tw->size[1][2];
+
+	tw->offsets[7][0] = tw->size[1][0];
+	tw->offsets[7][1] = tw->size[1][1];
+	tw->offsets[7][2] = tw->size[1][2];
+	tw->offsetsReady = 1;
+}
+
+
+/*
 ===============================================================================
 
 POSITION TESTING
@@ -211,6 +349,7 @@ static void CM_TestBoxInBrush( traceWork_t *tw, const cbrush_t *brush ) {
 	} else {
 		// the first six planes are the axial planes, so we only
 		// need to test the remainder
+		CM_EnsureOffsets( tw );
 		for ( i = 6 ; i < brush->numsides ; i++ ) {
 			side = brush->sides + i;
 			plane = side->plane;
@@ -245,19 +384,28 @@ static void CM_TestInLeaf( traceWork_t *tw, const cLeaf_t *leaf ) {
 	cbrush_t	*b;
 	cPatch_t	*patch;
 
+#ifdef PUFFLING_TRACE_STATS
+	tw->st_leafs++;
+#endif
 	// test box position against all brushes in the leaf
 	for (k=0 ; k<leaf->numLeafBrushes ; k++) {
 		brushnum = cm.leafbrushes[leaf->firstLeafBrush+k];
 		b = &cm.brushes[brushnum];
-		if (b->checkcount == cmStamp) {
+#ifdef PUFFLING_TRACE_STATS
+		tw->st_leafbrush++;
+#endif
+		if (b->checkcount == tw->stamp) {
 			continue;	// already checked this brush in another leaf
 		}
-		b->checkcount = cmStamp;
+		b->checkcount = tw->stamp;
 
 		if ( !(b->contents & tw->contents)) {
 			continue;
 		}
 
+#ifdef PUFFLING_TRACE_STATS
+		tw->st_brushes++;
+#endif
 		CM_TestBoxInBrush( tw, b );
 		if ( tw->trace.allsolid ) {
 			return;
@@ -266,24 +414,31 @@ static void CM_TestInLeaf( traceWork_t *tw, const cLeaf_t *leaf ) {
 
 	// test against all patches
 #ifdef BSPC
-	if (1) {
+	if ( cm.numPatches && leaf->numLeafPatches ) {
 #else
-	if ( !cm_noCurves->integer ) {
+	if ( cm.numPatches && leaf->numLeafPatches && !cm_noCurves->integer ) {
 #endif //BSPC
 		for ( k = 0 ; k < leaf->numLeafSurfaces ; k++ ) {
 			patch = cm.surfaces[ cm.leafsurfaces[ leaf->firstLeafSurface + k ] ];
+#ifdef PUFFLING_TRACE_STATS
+			tw->st_leafsurface++;
+#endif
 			if ( !patch ) {
 				continue;
 			}
-			if ( patch->checkcount == cmStamp ) {
+			if ( patch->checkcount == tw->stamp ) {
 				continue;	// already checked this brush in another leaf
 			}
-			patch->checkcount = cmStamp;
+			patch->checkcount = tw->stamp;
 
 			if ( !(patch->contents & tw->contents)) {
 				continue;
 			}
 
+#ifdef PUFFLING_TRACE_STATS
+			tw->st_patches++;
+#endif
+			CM_EnsureOffsets( tw );
 			if ( CM_PositionTestInPatchCollide( tw, patch->pc ) ) {
 				tw->trace.startsolid = tw->trace.allsolid = qtrue;
 				tw->trace.fraction = 0;
@@ -468,6 +623,7 @@ static void CM_TraceThroughPatch( traceWork_t *tw, const cPatch_t *patch ) {
 
 	oldFrac = tw->trace.fraction;
 
+	CM_EnsureOffsets( tw );
 	CM_TraceThroughPatchCollide( tw, patch->pc );
 
 	if ( tw->trace.fraction < oldFrac ) {
@@ -583,6 +739,7 @@ static void CM_TraceThroughBrush( traceWork_t *tw, const cbrush_t *brush ) {
 		// find the latest time the trace crosses a plane towards the interior
 		// and the earliest time the trace crosses a plane towards the exterior
 		//
+		CM_EnsureOffsets( tw );
 		for (i = 0; i < brush->numsides; i++) {
 			side = brush->sides + i;
 			plane = side->plane;
@@ -679,15 +836,21 @@ static void CM_TraceThroughLeaf( traceWork_t *tw, const cLeaf_t *leaf ) {
 	cbrush_t	*b;
 	cPatch_t	*patch;
 
+#ifdef PUFFLING_TRACE_STATS
+	tw->st_leafs++;
+#endif
 	// trace line against all brushes in the leaf
 	for ( k = 0 ; k < leaf->numLeafBrushes ; k++ ) {
 		brushnum = cm.leafbrushes[leaf->firstLeafBrush+k];
 
 		b = &cm.brushes[brushnum];
-		if ( b->checkcount == cmStamp ) {
+#ifdef PUFFLING_TRACE_STATS
+		tw->st_leafbrush++;
+#endif
+		if ( b->checkcount == tw->stamp ) {
 			continue;	// already checked this brush in another leaf
 		}
-		b->checkcount = cmStamp;
+		b->checkcount = tw->stamp;
 
 		if ( !(b->contents & tw->contents) ) {
 			continue;
@@ -698,6 +861,9 @@ static void CM_TraceThroughLeaf( traceWork_t *tw, const cLeaf_t *leaf ) {
 			continue;
 		}
 
+#ifdef PUFFLING_TRACE_STATS
+		tw->st_brushes++;
+#endif
 		CM_TraceThroughBrush( tw, b );
 		if ( !tw->trace.fraction ) {
 			return;
@@ -706,24 +872,30 @@ static void CM_TraceThroughLeaf( traceWork_t *tw, const cLeaf_t *leaf ) {
 
 	// trace line against all patches in the leaf
 #ifdef BSPC
-	if (1) {
+	if ( cm.numPatches && leaf->numLeafPatches ) {
 #else
-	if ( !cm_noCurves->integer ) {
+	if ( cm.numPatches && leaf->numLeafPatches && !cm_noCurves->integer ) {
 #endif
 		for ( k = 0 ; k < leaf->numLeafSurfaces ; k++ ) {
 			patch = cm.surfaces[ cm.leafsurfaces[ leaf->firstLeafSurface + k ] ];
+#ifdef PUFFLING_TRACE_STATS
+			tw->st_leafsurface++;
+#endif
 			if ( !patch ) {
 				continue;
 			}
-			if ( patch->checkcount == cmStamp ) {
+			if ( patch->checkcount == tw->stamp ) {
 				continue;	// already checked this patch in another leaf
 			}
-			patch->checkcount = cmStamp;
+			patch->checkcount = tw->stamp;
 
 			if ( !(patch->contents & tw->contents) ) {
 				continue;
 			}
 
+#ifdef PUFFLING_TRACE_STATS
+			tw->st_patches++;
+#endif
 			CM_TraceThroughPatch( tw, patch );
 			if ( !tw->trace.fraction ) {
 				return;
@@ -1042,11 +1214,20 @@ trace volumes it is possible to hit something in a later leaf with
 a smaller intercept fraction.
 ==================
 */
-/* hot: recursive and never inlined, but the walk it performs is the
- * trace's inner loop; the hot flag keeps the recursive body (and the
- * leaf calls it makes) in the hot text group. */
-__attribute__(( hot ))
-static void CM_TraceThroughTree( traceWork_t *tw, int num, float p1f, float p2f, const vec3_t p1, const vec3_t p2 ) {
+/* hot: the walk it performs is the trace's inner loop; the hot flag keeps
+ * the loop (and the leaf calls it makes) in the hot text group. The deep
+ * fallback above has the same body as the original recursive walk and is
+ * used only for a BSP deeper than the explicit stack. */
+#define CM_TRACE_WALK_MAX 96
+typedef struct {
+	int		num;
+	float	p1f, p2f;
+	vec3_t	p1, p2;
+} cmTraceWalk;
+
+/* The original recursion, kept for a tree deeper than CM_TRACE_WALK_MAX.
+ * Its result and visit order are exactly the iterative walk's. */
+static void CM_TraceThroughTreeDeep( traceWork_t *tw, int num, float p1f, float p2f, const vec3_t p1, const vec3_t p2 ) {
 	cNode_t		*node;
 	cplane_t	*plane;
 	double		t1, t2, offset;
@@ -1072,6 +1253,9 @@ static void CM_TraceThroughTree( traceWork_t *tw, int num, float p1f, float p2f,
 	//
 	node = cm.nodes + num;
 	plane = node->plane;
+#ifdef PUFFLING_TRACE_STATS
+	tw->st_nodes++;
+#endif
 
 	// adjust the plane distance appropriately for mins/maxs
 	if ( plane->type < 3 ) {
@@ -1091,11 +1275,11 @@ static void CM_TraceThroughTree( traceWork_t *tw, int num, float p1f, float p2f,
 
 	// see which sides we need to consider
 	if ( t1 >= offset + 1 && t2 >= offset + 1 ) {
-		CM_TraceThroughTree( tw, node->children[0], p1f, p2f, p1, p2 );
+		CM_TraceThroughTreeDeep( tw, node->children[0], p1f, p2f, p1, p2 );
 		return;
 	}
 	if ( t1 < -offset - 1 && t2 < -offset - 1 ) {
-		CM_TraceThroughTree( tw, node->children[1], p1f, p2f, p1, p2 );
+		CM_TraceThroughTreeDeep( tw, node->children[1], p1f, p2f, p1, p2 );
 		return;
 	}
 
@@ -1129,7 +1313,7 @@ static void CM_TraceThroughTree( traceWork_t *tw, int num, float p1f, float p2f,
 	mid[1] = p1[1] + frac*(p2[1] - p1[1]);
 	mid[2] = p1[2] + frac*(p2[2] - p1[2]);
 
-	CM_TraceThroughTree( tw, node->children[side], p1f, midf, p1, mid );
+	CM_TraceThroughTreeDeep( tw, node->children[side], p1f, midf, p1, mid );
 
 	// go past the node
 	if ( frac2 < 0 ) {
@@ -1144,7 +1328,148 @@ static void CM_TraceThroughTree( traceWork_t *tw, int num, float p1f, float p2f,
 	mid[1] = p1[1] + frac2*(p2[1] - p1[1]);
 	mid[2] = p1[2] + frac2*(p2[2] - p1[2]);
 
-	CM_TraceThroughTree( tw, node->children[side^1], midf, p2f, mid, p2 );
+	CM_TraceThroughTreeDeep( tw, node->children[side^1], midf, p2f, mid, p2 );
+}
+
+
+__attribute__(( hot ))
+static void CM_TraceThroughTree( traceWork_t *tw, int num, float p1f, float p2f, const vec3_t p1, const vec3_t p2 ) {
+	cmTraceWalk	stack[CM_TRACE_WALK_MAX];
+	cNode_t		*node;
+	cplane_t	*plane;
+	double		t1, t2, offset;
+	float		frac, frac2;
+	float		idist;
+	vec3_t		mid, mid2;
+	vec3_t		lp1, lp2;
+	int			side;
+	float		midf, midf2;
+	int			sp;
+
+	sp = 0;
+	VectorCopy( p1, lp1 );
+	VectorCopy( p2, lp2 );
+
+	for ( ; ; ) {
+		if (tw->trace.fraction <= p1f) {
+			goto pop;		// already hit something nearer
+		}
+
+		// if < 0, we are in a leaf node
+		if (num < 0) {
+			CM_TraceThroughLeaf( tw, &cm.leafs[-1-num] );
+			goto pop;
+		}
+
+		//
+		// find the point distances to the separating plane
+		// and the offset for the size of the box
+		//
+		node = cm.nodes + num;
+		plane = node->plane;
+#ifdef PUFFLING_TRACE_STATS
+		tw->st_nodes++;
+#endif
+
+		// adjust the plane distance appropriately for mins/maxs
+		if ( plane->type < 3 ) {
+			t1 = lp1[plane->type] - plane->dist;
+			t2 = lp2[plane->type] - plane->dist;
+			offset = tw->extents[plane->type];
+		} else {
+			t1 = DotProductDP( plane->normal, lp1 ) - plane->dist;
+			t2 = DotProductDP( plane->normal, lp2 ) - plane->dist;
+			if ( tw->isPoint ) {
+				offset = 0;
+			} else {
+				// this is silly
+				offset = 2048;
+			}
+		}
+
+		// see which sides we need to consider
+		if ( t1 >= offset + 1 && t2 >= offset + 1 ) {
+			num = node->children[0];
+			continue;
+		}
+		if ( t1 < -offset - 1 && t2 < -offset - 1 ) {
+			num = node->children[1];
+			continue;
+		}
+
+		// put the crosspoint SURFACE_CLIP_EPSILON pixels on the near side
+		if ( t1 < t2 ) {
+			idist = 1.0/(t1-t2);
+			side = 1;
+			frac2 = (t1 + offset + SURFACE_CLIP_EPSILON)*idist;
+			frac = (t1 - offset + SURFACE_CLIP_EPSILON)*idist;
+		} else if (t1 > t2) {
+			idist = 1.0/(t1-t2);
+			side = 0;
+			frac2 = (t1 - offset - SURFACE_CLIP_EPSILON)*idist;
+			frac = (t1 + offset + SURFACE_CLIP_EPSILON)*idist;
+		} else {
+			side = 0;
+			frac = 1;
+			frac2 = 0;
+		}
+
+		// move up to the node
+		if ( frac < 0 ) {
+			frac = 0;
+		} else if ( frac > 1 ) {
+			frac = 1;
+		}
+
+		midf = p1f + (p2f - p1f)*frac;
+
+		mid[0] = lp1[0] + frac*(lp2[0] - lp1[0]);
+		mid[1] = lp1[1] + frac*(lp2[1] - lp1[1]);
+		mid[2] = lp1[2] + frac*(lp2[2] - lp1[2]);
+
+		// go past the node
+		if ( frac2 < 0 ) {
+			frac2 = 0;
+		} else if ( frac2 > 1 ) {
+			frac2 = 1;
+		}
+
+		midf2 = p1f + (p2f - p1f)*frac2;
+
+		mid2[0] = lp1[0] + frac2*(lp2[0] - lp1[0]);
+		mid2[1] = lp1[1] + frac2*(lp2[1] - lp1[1]);
+		mid2[2] = lp1[2] + frac2*(lp2[2] - lp1[2]);
+
+		if ( sp == CM_TRACE_WALK_MAX ) {
+			CM_TraceThroughTreeDeep( tw, num, p1f, p2f, lp1, lp2 );
+			goto pop;
+		}
+
+		// The far side is processed after the near side, as the recursion
+		// does. Push it and descend the near side without a call.
+		stack[sp].num = node->children[side^1];
+		stack[sp].p1f = midf2;
+		stack[sp].p2f = p2f;
+		VectorCopy( mid2, stack[sp].p1 );
+		VectorCopy( lp2, stack[sp].p2 );
+		sp++;
+
+		num = node->children[side];
+		p2f = midf;
+		VectorCopy( mid, lp2 );
+		continue;
+
+pop:
+		if ( sp == 0 ) {
+			return;
+		}
+		sp--;
+		num = stack[sp].num;
+		p1f = stack[sp].p1f;
+		p2f = stack[sp].p2f;
+		VectorCopy( stack[sp].p1, lp1 );
+		VectorCopy( stack[sp].p2, lp2 );
+	}
 }
 
 
@@ -1166,15 +1491,30 @@ static void CM_Trace( trace_t *results, const vec3_t start, const vec3_t end, co
 	traceWork_t	tw;
 	vec3_t		offset;
 	cmodel_t	*cmod;
+	int			stamp;
 
 	cmod = CM_ClipHandleToModel( model );
 
-	CM_NextStamp();		// for multi-check avoidance
+	stamp = CM_NextStamp();		// for multi-check avoidance
+
+#ifdef PUFFLING_TRACE_STATS
+	traceStatAdd( &traceStatTraces, 1 );
+	if ( capsule )
+		traceStatAdd( &traceStatCapsule, 1 );
+#endif
 
 	c_traces++;				// for statistics, may be zeroed
 
 	// fill in a default trace
-	Com_Memset( &tw, 0, sizeof(tw) );
+	// Only the returned trace needs the zero fill: every other traceWork_t
+	// field is written below before it is read. Zeroing the whole struct was
+	// ~300 bytes of stores on every trace.
+	Com_Memset( &tw.trace, 0, sizeof( tw.trace ) );
+#ifdef PUFFLING_TRACE_STATS
+	tw.st_nodes = tw.st_leafs = tw.st_leafbrush = 0;
+	tw.st_leafsurface = tw.st_brushes = tw.st_patches = 0;
+#endif
+	tw.stamp = stamp;		// one TLS read for the whole trace
 	tw.trace.fraction = 1;	// assume it goes the entire distance until shown otherwise
 	VectorCopy(origin, tw.modelOrigin);
 
@@ -1212,45 +1552,18 @@ static void CM_Trace( trace_t *results, const vec3_t start, const vec3_t end, co
 	}
 	else {
 		tw.sphere.use = capsule;
-		tw.sphere.radius = ( tw.size[1][0] > tw.size[1][2] ) ? tw.size[1][2]: tw.size[1][0];
-		tw.sphere.halfheight = tw.size[1][2];
-		VectorSet( tw.sphere.offset, 0, 0, tw.size[1][2] - tw.sphere.radius );
+		if ( capsule ) {
+			tw.sphere.radius = ( tw.size[1][0] > tw.size[1][2] ) ? tw.size[1][2]: tw.size[1][0];
+			tw.sphere.halfheight = tw.size[1][2];
+			VectorSet( tw.sphere.offset, 0, 0, tw.size[1][2] - tw.sphere.radius );
+		}
+		// else: the box path never reads radius/halfheight/offset
 	}
 
-	tw.maxOffset = tw.size[1][0] + tw.size[1][1] + tw.size[1][2];
-
-	// tw.offsets[signbits] = vector to appropriate corner from origin
-	tw.offsets[0][0] = tw.size[0][0];
-	tw.offsets[0][1] = tw.size[0][1];
-	tw.offsets[0][2] = tw.size[0][2];
-
-	tw.offsets[1][0] = tw.size[1][0];
-	tw.offsets[1][1] = tw.size[0][1];
-	tw.offsets[1][2] = tw.size[0][2];
-
-	tw.offsets[2][0] = tw.size[0][0];
-	tw.offsets[2][1] = tw.size[1][1];
-	tw.offsets[2][2] = tw.size[0][2];
-
-	tw.offsets[3][0] = tw.size[1][0];
-	tw.offsets[3][1] = tw.size[1][1];
-	tw.offsets[3][2] = tw.size[0][2];
-
-	tw.offsets[4][0] = tw.size[0][0];
-	tw.offsets[4][1] = tw.size[0][1];
-	tw.offsets[4][2] = tw.size[1][2];
-
-	tw.offsets[5][0] = tw.size[1][0];
-	tw.offsets[5][1] = tw.size[0][1];
-	tw.offsets[5][2] = tw.size[1][2];
-
-	tw.offsets[6][0] = tw.size[0][0];
-	tw.offsets[6][1] = tw.size[1][1];
-	tw.offsets[6][2] = tw.size[1][2];
-
-	tw.offsets[7][0] = tw.size[1][0];
-	tw.offsets[7][1] = tw.size[1][1];
-	tw.offsets[7][2] = tw.size[1][2];
+	// tw.offsets[signbits] = vector to appropriate corner from origin.
+	// Most traces never test a brush or patch, so CM_EnsureOffsets builds
+	// the table on the first plane test (see the helper above).
+	tw.offsetsReady = 0;
 
 	//
 	// calculate bounds
@@ -1282,6 +1595,9 @@ static void CM_Trace( trace_t *results, const vec3_t start, const vec3_t end, co
 	// check for position test special case
 	//
 	if (start[0] == end[0] && start[1] == end[1] && start[2] == end[2]) {
+#ifdef PUFFLING_TRACE_STATS
+		traceStatAdd( &traceStatPosition, 1 );
+#endif
 		if ( model ) {
 #ifdef ALWAYS_BBOX_VS_BBOX // FIXME - compile time flag?
 			if ( model == BOX_MODEL_HANDLE || model == CAPSULE_MODEL_HANDLE) {
@@ -1370,6 +1686,9 @@ static void CM_Trace( trace_t *results, const vec3_t start, const vec3_t end, co
         assert(tw.trace.allsolid ||
                tw.trace.fraction == 1.0 ||
                VectorLengthSquared(tw.trace.plane.normal) > 0.9999);
+#ifdef PUFFLING_TRACE_STATS
+	traceStatsFlush( &tw );
+#endif
 	*results = tw.trace;
 }
 
@@ -1382,6 +1701,10 @@ CM_BoxTrace
 void CM_BoxTrace( trace_t *results, const vec3_t start, const vec3_t end,
 						const vec3_t mins, const vec3_t maxs,
 						clipHandle_t model, int brushmask, qboolean capsule ) {
+#ifdef PUFFLING_TRACE_STATS
+	traceStatAdd( &traceStatBoxTraces, 1 );
+	traceStatNoteQuery( start, end, mins, maxs, model, brushmask, capsule );
+#endif
 	CM_Trace( results, start, end, mins, maxs, model, vec3_origin, brushmask, capsule, NULL );
 }
 

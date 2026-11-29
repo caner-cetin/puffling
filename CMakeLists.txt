@@ -314,6 +314,18 @@ if(PUFFLING_SIM_CPU_FLAGS)
 	message(STATUS "puffling: simulator sources build for the host CPU (${PUFFLING_SIM_CPU_FLAGS})")
 endif()
 
+# Collision-trace counters for a diagnostic build (not on by default). Set
+# PUFFLING_TRACE_STATS=1 in the environment at run time to print a summary
+# to stderr at exit: CM_BoxTrace/CM_Trace calls, capsule and position
+# traces, tree nodes, leaves, leaf entry counts, brush/patch tests and
+# back-to-back repeated queries. The counters never change a trace result,
+# and the default build has no stats code at all.
+option(PUFFLING_TRACE_STATS "Count collision trace work (diagnostic build)" OFF)
+if(PUFFLING_TRACE_STATS)
+	target_compile_definitions(puffling PRIVATE PUFFLING_TRACE_STATS=1)
+	message(STATUS "puffling: collision trace statistics enabled")
+endif()
+
 # The profile build (`just tas-profile`): Tracy zones around hop rolls,
 # lattice expansions, optim rolls and merges, for tracy-capture and
 # tracy-csvexport. The client library is Homebrew's (brew install tracy),

@@ -603,6 +603,7 @@ static void CMod_LoadPatches( const lump_t *surfs, const lump_t *verts ) {
 		// FIXME: check for non-colliding patches
 
 		cm.surfaces[ i ] = patch = Hunk_Alloc( sizeof( *patch ), h_high );
+		cm.numPatches++;
 
 		// load the full drawverts onto the stack
 		width = LittleLong( in->patchWidth );
@@ -633,6 +634,41 @@ static void CMod_LoadPatches( const lump_t *surfs, const lump_t *verts ) {
 
 		// create the internal facet structure
 		patch->pc = CM_GeneratePatchCollide( width, height, points );
+	}
+}
+
+/*
+=================
+CMod_CountLeafPatches
+
+cm.leafsurfaces indexes every face, but only patches have a non-NULL
+cm.surfaces entry. Trace and position-test leaf loops otherwise walk the
+whole face list of every visited leaf just to find the patches. Record per
+leaf how many real patches it has, so a leaf with none skips the loop. The
+indexes and their order are untouched.
+=================
+*/
+static int CMod_LeafPatchCount( const cLeaf_t *leaf ) {
+	int k, count = 0;
+	int index;
+
+	for ( k = 0 ; k < leaf->numLeafSurfaces ; k++ ) {
+		index = cm.leafsurfaces[ leaf->firstLeafSurface + k ];
+		if ( cm.surfaces[ index ] ) {
+			count++;
+		}
+	}
+	return count;
+}
+
+static void CMod_CountLeafPatches( void ) {
+	int i;
+
+	for ( i = 0 ; i < cm.numLeafs ; i++ ) {
+		cm.leafs[i].numLeafPatches = CMod_LeafPatchCount( &cm.leafs[i] );
+	}
+	for ( i = 1 ; i < cm.numSubModels ; i++ ) {
+		cm.cmodels[i].leaf.numLeafPatches = CMod_LeafPatchCount( &cm.cmodels[i].leaf );
 	}
 }
 
@@ -783,6 +819,7 @@ void CM_LoadMap( const char *name, qboolean clientload, int *checksum ) {
 	CMod_LoadEntityString (&header.lumps[LUMP_ENTITIES]);
 	CMod_LoadVisibility( &header.lumps[LUMP_VISIBILITY] );
 	CMod_LoadPatches( &header.lumps[LUMP_SURFACES], &header.lumps[LUMP_DRAWVERTS] );
+	CMod_CountLeafPatches();
 
 	// we are NOT freeing the file, because it is cached for the ref
 	FS_FreeFile( buf );

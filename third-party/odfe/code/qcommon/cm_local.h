@@ -87,6 +87,7 @@ typedef struct {
 
 	int			firstLeafSurface;
 	int			numLeafSurfaces;
+	int			numLeafPatches;		// non-NULL entries in the surface list
 } cLeaf_t;
 
 typedef struct cmodel_s {
@@ -167,6 +168,7 @@ typedef struct {
 
 	int			numSurfaces;
 	cPatch_t	**surfaces;			// non-patches will be NULL
+	int			numPatches;			// non-NULL entries in surfaces
 
 	int			floodvalid;
 	int			checkcount;					// incremented on each trace
@@ -210,6 +212,16 @@ typedef struct {
 	qboolean	isPoint;	// optimized case
 	trace_t		trace;		// returned from trace call
 	sphere_t	sphere;		// sphere for oriendted capsule collision
+	int			stamp;		// this trace's visit mark (cmStamp, read once)
+	int			offsetsReady;	// the corner table is built on first brush test
+#ifdef PUFFLING_TRACE_STATS
+	int			st_nodes;
+	int			st_leafs;
+	int			st_leafbrush;
+	int			st_leafsurface;
+	int			st_brushes;
+	int			st_patches;
+#endif
 } traceWork_t;
 
 typedef struct leafList_s {
