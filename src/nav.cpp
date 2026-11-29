@@ -198,8 +198,15 @@ EdgeSpan outEdges( const navGraph *g, int a ) {
  * The chosen kind/path is the edge the leg's next pointer uses. It is
  * all navWriteRuler needs to print a launch or teleport annotation
  * without rebuilding the whole edge store.
+ *
+ * Every section starts on an 8-byte boundary. The writer pads between
+ * sections and the reader skips the same padding; chosenKind is n bytes,
+ * so without that an n not a multiple of 4 would leave chosenPath and
+ * every following int32/float array misaligned, and a typed read through
+ * the mmap would be undefined behavior. Bumping the format (it is part of
+ * the cache key) makes pre-padding caches miss and regenerate.
  */
-const uint32_t kNavCacheFormat = 4;
+const uint32_t kNavCacheFormat = 5;
 const uint32_t kNavAlgorithm = 2;   /* 2: ramp sites fly both jump ticks */
 const char kNavMagic[8] = { 'T', 'A', 'S', 'N', 'A', 'V', '0', '1' };
 
@@ -1424,7 +1431,11 @@ navGraph *navCacheLoad( const simWorld *w, const char *bspPath, const navParams 
 	close( fd );
 	if ( map == MAP_FAILED ) return nullptr;
 	const unsigned char *base = ( const unsigned char * )map;
-	const NavCacheHeader h = *( const NavCacheHeader * )( const void * )base;
+	/* The header is page-aligned in practice, but mmap only promises page
+	 * alignment and the header is a C struct: copy it out instead of
+	 * aliasing the mapping. */
+	NavCacheHeader h;
+	memcpy( &h, base, sizeof( h ) );
 	if ( !navCacheMatches( h, w, p ) ) {
 		munmap( map, size );
 		return nullptr;
@@ -1438,11 +1449,14 @@ navGraph *navCacheLoad( const simWorld *w, const char *bspPath, const navParams 
 	}
 	const int cols = h.w * h.h;
 	size_t off = sizeof( NavCacheHeader );
+	/* Section starts are 8-byte aligned in the writer; skip the same
+	 * padding here so every typed pointer below is aligned. */
 	auto take = [&]( size_t bytes ) -> const unsigned char * {
-		if ( bytes > size || off > size - bytes ) return nullptr;
-		const unsigned char *r = base + off;
-		off += bytes;
-		return r;
+		if ( off > ( size_t )-1 - 7 ) return nullptr;
+		size_t aligned = ( off + 7 ) & ~( size_t )7;
+		if ( aligned > size || bytes > size - aligned ) return nullptr;
+		off = aligned + bytes;
+		return base + aligned;
 	};
 	const int32_t *col = ( const int32_t * )( const void * )take( ( size_t )n * 4 );
 	const float *fx = ( const float * )( const void * )take( ( size_t )n * 4 );
@@ -1632,8 +1646,18 @@ navGraph *navCacheLoad( const simWorld *w, const char *bspPath, const navParams 
 	h.flightCount = ( uint32_t )g->flights.size();
 	int n = ( int )g->x.size();
 	bool ok = n > 0 && fwrite( &h, sizeof( h ), 1, f ) == 1;
+	size_t off = sizeof( h );
+	/* Pad every section to 8 bytes. chosenKind is n bytes, so an odd n
+	 * would otherwise misalign the chosenPath int32 array and everything
+	 * after it; navCacheLoad skips the same padding. */
 	auto put = [&]( const void *data, size_t bytes ) {
+		size_t aligned = ( off + 7 ) & ~( size_t )7;
+		if ( ok && aligned != off ) {
+			static const unsigned char zero[8] = { 0 };
+			if ( fwrite( zero, aligned - off, 1, f ) != 1 ) ok = false;
+		}
 		if ( ok && bytes && fwrite( data, bytes, 1, f ) != 1 ) ok = false;
+		off = aligned + bytes;
 	};
 	put( g->col.data(), ( size_t )n * 4 );
 	put( g->x.data(), ( size_t )n * 4 );
@@ -1680,11 +1704,16 @@ navGraph *navCacheLoad( const simWorld *w, const char *bspPath, const navParams 
 		int32_t steer = i < g->flightSteer.size() ? g->flightSteer[i] : -1;
 		int32_t pre = i < g->flightPre.size() ? g->flightPre[i] : -1;
 		uint32_t count = ( uint32_t )g->flights[i].size();
-		put( &yaw, 4 );
-		put( &speed, 4 );
-		put( &count, 4 );
-		put( &steer, 4 );
-		put( &pre, 4 );
+		/* One record, not five sections: the reader copies the fields
+		 * out of a contiguous 20-byte record. Section padding between
+		 * them would put the bytes in the wrong places. */
+		unsigned char rec[20];
+		memcpy( rec, &yaw, 4 );
+		memcpy( rec + 4, &speed, 4 );
+		memcpy( rec + 8, &count, 4 );
+		memcpy( rec + 12, &steer, 4 );
+		memcpy( rec + 16, &pre, 4 );
+		put( rec, sizeof( rec ) );
 		put( g->flights[i].data(), ( size_t )count * 12 );
 	}
 	if ( ok ) {
@@ -1713,6 +1742,141 @@ navGraph *navCacheLoad( const simWorld *w, const char *bspPath, const navParams 
 		( double )bytes / ( 1024.0 * 1024.0 ), n, g->legs );
 	return 0;
 }
+
+#ifdef PUFFLING_NAV_CACHE_SELFTEST
+/* Round-trip the real writer and loader over a synthetic graph. n = 5 is
+ * deliberate: chosenKind is 5 bytes, so the chosenPath int32 array starts
+ * at a 1-mod-4 offset without section padding. The world is zeroed and
+ * empty: this exercises the file format, not the map build.
+ * test/test_navcache.cpp calls it with PUFFLING_NAV_CACHE_DIR set. */
+extern "C" int navCacheSelfTest( void ) {
+	const int n = 5;
+	const int w = 3, h = 2;
+	simWorld world;
+	navParams params;
+	memset( &world, 0, sizeof( world ) );
+	memset( &params, 0, sizeof( params ) );
+	world.checksum = 1234567;
+	params.cellSize = 8.0f;
+	params.cellHeight = 2.0f;
+	params.maxGapSpeed = 900.0f;
+	params.maxLaunchSpeed = 1600.0f;
+	params.jumpApex = 48.5f;
+	params.threads = 1;
+
+	navGraph *g = new navGraph();
+	g->w = w;
+	g->h = h;
+	g->cs = params.cellSize;
+	g->ch = params.cellHeight;
+	g->maxGapSpeed = params.maxGapSpeed;
+	g->maxLaunchSpeed = params.maxLaunchSpeed;
+	g->jumpApex = params.jumpApex;
+	g->apexMeasured = qfalse;
+	g->pads = qfalse;
+	g->nohurt = qfalse;
+	g->legs = 2;
+	g->bmin[0] = -64.0f;
+	g->bmin[1] = -32.0f;
+	g->bmin[2] = -16.0f;
+	g->x = { 1.25f, 2.5f, 3.75f, 4.125f, 5.0625f };
+	g->y = { -1.0f, -2.0f, -3.0f, -4.0f, -5.0f };
+	g->z = { 10.0f, 20.0f, 30.0f, 40.0f, 50.0f };
+	g->clear = { 56.0f, 60.0f, 64.0f, 68.0f, 72.0f };
+	g->col = { 0, 1, 2, 3, 4 };
+	g->dist[0] = { 100.0f, 200.0f, 300.0f, 400.0f, 500.0f };
+	g->dist[1] = { 10.5f, 20.5f, 30.5f, 40.5f, 50.5f };
+	g->next[0] = { 1, 2, 3, 4, 0 };
+	g->next[1] = { 2, 3, 4, 0, 1 };
+	g->hasteDist = { 7.0f, 8.0f, 9.0f, 10.0f, 11.0f };
+	g->hasteNext = { 3, 4, 0, 1, 2 };
+
+	g->flights.push_back( { { 1.0f, 2.0f, 3.0f }, { 4.0f, 5.0f, 6.0f }, { 7.0f, 8.0f, 9.0f } } );
+	g->flights.push_back( { { -1.0f, -2.0f, -3.0f }, { -4.0f, -5.0f, -6.0f } } );
+	g->flightYaw = { 12.5f, -77.25f };
+	g->flightSpeed = { 1234.5f, 0.0f };
+	g->flightSteer = { 2, -1 };
+	g->flightPre = { 1, 0 };
+
+	const unsigned char kind0[n] = { EK_WALK, EK_JUMP, EK_TELEPORT, EK_PUSH, EK_LAUNCH };
+	const unsigned char kind1[n] = { EK_LAUNCH, EK_WALK, EK_JUMP, EK_TELEPORT, EK_PUSH };
+	const unsigned char kindH[n] = { EK_PUSH, EK_LAUNCH, EK_WALK, EK_JUMP, EK_TELEPORT };
+	const int path0[n] = { -1, 0, 5, -1, 1 };
+	const int path1[n] = { 2, -1, 0, -1, 1 };
+	const int pathH[n] = { 0, 1, -1, 2, -1 };
+	g->outStart.assign( (unsigned long)( n + 1 ), 0 );
+	auto addEdge = [&]( int a, int to, unsigned char kind, int path ) {
+		float speed = ( kind == EK_LAUNCH && path >= 0 && path < ( int )g->flightSpeed.size() )
+			? g->flightSpeed[(unsigned long)( path )] : 0.0f;
+		mergeEdge( g->edges, g->outStart[(unsigned long)( a )], { to, 0.0f, speed, ( EdgeKind )kind, path } );
+	};
+	for ( int a = 0; a < n; a++ ) {
+		g->outStart[(unsigned long)( a )] = ( int )g->edges.size();
+		addEdge( a, g->next[0][(unsigned long)( a )], kind0[a], path0[a] );
+		addEdge( a, g->next[1][(unsigned long)( a )], kind1[a], path1[a] );
+		addEdge( a, g->hasteNext[(unsigned long)( a )], kindH[a], pathH[a] );
+	}
+	g->outStart[(unsigned long)( n )] = ( int )g->edges.size();
+
+	if ( navCacheWrite( g, &world, "selftest.bsp", &params ) != 0 ) {
+		fprintf( stderr, "navcache: write failed\n" );
+		delete g;
+		return 1;
+	}
+	navGraph *l = navCacheLoad( &world, "selftest.bsp", &params );
+	if ( !l ) {
+		fprintf( stderr, "navcache: load failed or cache rejected\n" );
+		delete g;
+		return 2;
+	}
+	auto bad = [&]( const char *what ) {
+		fprintf( stderr, "navcache: %s differs after the round trip\n", what );
+		delete l;
+		delete g;
+		return 3;
+	};
+	auto sameFloats = []( const std::vector<float> &a, const std::vector<float> &b ) {
+		return a.size() == b.size() && ( a.empty() || memcmp( a.data(), b.data(), a.size() * sizeof( float ) ) == 0 );
+	};
+	auto sameInts = []( const std::vector<int> &a, const std::vector<int> &b ) {
+		return a.size() == b.size() && ( a.empty() || memcmp( a.data(), b.data(), a.size() * sizeof( int ) ) == 0 );
+	};
+	if ( l->legs != g->legs || l->w != g->w || l->h != g->h || l->cached != qtrue ) return bad( "header" );
+	if ( l->cs != g->cs || l->ch != g->ch || l->jumpApex != g->jumpApex
+		|| l->maxGapSpeed != g->maxGapSpeed || l->maxLaunchSpeed != g->maxLaunchSpeed ) return bad( "parameters" );
+	if ( l->bmin[0] != g->bmin[0] || l->bmin[1] != g->bmin[1] || l->bmin[2] != g->bmin[2] ) return bad( "bounds" );
+	if ( !sameFloats( l->x, g->x ) || !sameFloats( l->y, g->y ) || !sameFloats( l->z, g->z )
+		|| !sameFloats( l->clear, g->clear ) || !sameInts( l->col, g->col ) ) return bad( "floors" );
+	for ( int leg = 0; leg < g->legs; leg++ ) {
+		if ( !sameFloats( l->dist[leg], g->dist[leg] ) || !sameInts( l->next[leg], g->next[leg] ) )
+			return bad( "leg field" );
+	}
+	if ( !sameFloats( l->hasteDist, g->hasteDist ) || !sameInts( l->hasteNext, g->hasteNext ) ) return bad( "haste field" );
+	if ( l->edges.size() != g->edges.size() ) return bad( "chosen edge count" );
+	for ( size_t i = 0; i < g->edges.size(); i++ ) {
+		const Edge &a = g->edges[i];
+		const Edge &b = l->edges[i];
+		if ( a.to != b.to || a.cost != b.cost || a.minSpeed != b.minSpeed || a.kind != b.kind || a.path != b.path )
+			return bad( "chosen edge" );
+	}
+	if ( l->flights.size() != g->flights.size() ) return bad( "flight count" );
+	for ( size_t i = 0; i < g->flights.size(); i++ ) {
+		if ( l->flights[i].size() != g->flights[i].size() ) return bad( "flight point count" );
+		for ( size_t k = 0; k < g->flights[i].size(); k++ )
+			if ( memcmp( l->flights[i][k].data(), g->flights[i][k].data(), sizeof( float ) * 3 ) != 0 )
+				return bad( "flight points" );
+	}
+	if ( !sameFloats( l->flightYaw, g->flightYaw ) || !sameFloats( l->flightSpeed, g->flightSpeed )
+		|| !sameInts( l->flightSteer, g->flightSteer ) || !sameInts( l->flightPre, g->flightPre ) )
+		return bad( "flight metadata" );
+
+	std::string path = navCachePath( &world, "selftest.bsp", &params );
+	delete l;
+	delete g;
+	unlink( path.c_str() );
+	return 0;
+}
+#endif
 
 extern "C" int navLegs( const navGraph *g ) {
 	return g ? g->legs : -1;

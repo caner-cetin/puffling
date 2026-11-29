@@ -65,7 +65,7 @@ set(ODFE_CODE ${CMAKE_CURRENT_SOURCE_DIR}/third-party/odfe/code)
 # many pmoves through the same collision model. The arithmetic is oDFe's.
 set(PUFFLING_CM_TRACE ${CMAKE_CURRENT_SOURCE_DIR}/src/cm_trace_odfe.c)
 
-add_executable(puffling
+set(PUFFLING_SOURCES
 	src/main.c
 	src/gate.c
 	src/courses.c
@@ -131,6 +131,7 @@ add_executable(puffling
 	src/bg_slidemove_cpm.c
 )
 
+add_executable(puffling ${PUFFLING_SOURCES})
 
 # Link-time optimization across the simulator's translation units. The
 # movement code, the collision model and the search are one binary and the
@@ -348,6 +349,46 @@ target_compile_definitions(puffling_tests PRIVATE
 	UNITY_SUPPORT_64
 )
 
+# The nav cache's mmap layout is only exercised with a cache whose section
+# lengths are not multiples of 4. This target links the real writer and
+# loader over the simulator sources so a misaligned typed read trips UBSan;
+# the graph is synthetic, so it needs no BSP, game data or subprocess.
+set(PUFFLING_NAVCACHE_TEST_SOURCES ${PUFFLING_SOURCES})
+list(REMOVE_ITEM PUFFLING_NAVCACHE_TEST_SOURCES src/main.c)
+list(PREPEND PUFFLING_NAVCACHE_TEST_SOURCES test/test_navcache.cpp)
+add_executable(puffling_navcache_tests ${PUFFLING_NAVCACHE_TEST_SOURCES})
+
+target_include_directories(puffling_navcache_tests PRIVATE
+	${CMAKE_CURRENT_SOURCE_DIR}/test
+	${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_include_directories(puffling_navcache_tests SYSTEM PRIVATE
+	${CMAKE_CURRENT_SOURCE_DIR}/third-party/cjson
+	${CMAKE_CURRENT_SOURCE_DIR}/third-party/recast/Include
+	${CMAKE_CURRENT_SOURCE_DIR}/third-party/stb
+	${ODFE_CODE}/qcommon
+	${ODFE_CODE}/game
+)
+target_compile_definitions(puffling_navcache_tests PRIVATE
+	PUFFLING_NAV_CACHE_SELFTEST=1
+)
+
+# The test reuses the simulator's sources; mirror the optional libraries so
+# their conditional code compiles the same way it does for puffling.
+if(NLopt_FOUND)
+	target_link_libraries(puffling_navcache_tests PRIVATE NLopt::nlopt)
+	target_compile_definitions(puffling_navcache_tests PRIVATE PUFFLING_HAVE_NLOPT=1)
+endif()
+if(libcmaes_FOUND AND Eigen3_FOUND)
+	target_link_libraries(puffling_navcache_tests PRIVATE libcmaes::cmaes)
+	target_include_directories(puffling_navcache_tests PRIVATE
+		${EIGEN3_INCLUDE_DIR}
+		/opt/homebrew/include/eigen3
+		${CMAKE_CURRENT_SOURCE_DIR}/third-party/libcmaes/include
+		${CMAKE_CURRENT_SOURCE_DIR}/third-party/libcmaes/build/include)
+	target_compile_definitions(puffling_navcache_tests PRIVATE PUFFLING_HAVE_CMAES=1)
+endif()
+
 # Warnings cover puffling's own files only. The vendored engine, Recast,
 # cJSON, Unity and libcmaes sources keep the warning state they ship with,
 # so their output does not bury ours. Every flag is probed first: a
@@ -479,7 +520,8 @@ file(GLOB PUFFLING_WARNING_C_SOURCES CONFIGURE_DEPENDS
 # do: its traces are compared bit for bit with the running engine.
 list(REMOVE_ITEM PUFFLING_WARNING_C_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/cm_trace_odfe.c)
 file(GLOB PUFFLING_WARNING_CXX_SOURCES CONFIGURE_DEPENDS
-	${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp)
+	${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp
+	${CMAKE_CURRENT_SOURCE_DIR}/test/*.cpp)
 set_property(SOURCE ${PUFFLING_WARNING_C_SOURCES}
 	APPEND PROPERTY COMPILE_OPTIONS ${PUFFLING_C_WARNINGS})
 set_property(SOURCE ${PUFFLING_WARNING_CXX_SOURCES}
@@ -487,3 +529,4 @@ set_property(SOURCE ${PUFFLING_WARNING_CXX_SOURCES}
 
 add_dependencies(puffling_tests puffling)
 add_test(NAME puffling COMMAND puffling_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+add_test(NAME navcache COMMAND puffling_navcache_tests WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
