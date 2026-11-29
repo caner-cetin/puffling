@@ -13,6 +13,7 @@ void testCpm( void );
 void testFollow( void );
 void testSearch( void );
 void testPlan( void );
+void testXalloc( void );
 
 /* A zeroed player with the given origin, velocity, ps.speed and ground
  * flag. The rest of playerState_t stays at zero. */

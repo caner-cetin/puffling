@@ -29,8 +29,8 @@ arena service.
 
 - macOS on arm64. The CMake build applies `-mcpu=native` to the simulator's
   own sources, and the gate's default client path is the arm64 oDFe app.
-  The code is portable C11 and C++17, but other hosts are untested.
-- clang, CMake 3.16 or newer, and a C/C++17 toolchain.
+  The code is portable C23 and C++17, but other hosts are untested.
+- clang, CMake 3.21 or newer, and a C23/C++17 toolchain.
 - Homebrew SDL2 for the oDFe client. Its CMake module finds the system
   library. Vulkan on macOS is Homebrew's MoltenVK plus the loader; the gate
   recipe sets `DYLD_LIBRARY_PATH` and `VK_ICD_FILENAMES` for it.
@@ -45,7 +45,7 @@ arena service.
   this project. They stay in the nobility repository.
 
 The C++ sources are the two Recast files, `nav.cpp` and `optwrap.cpp`; the
-rest is C11.
+rest is C23.
 
 ## Build and test
 

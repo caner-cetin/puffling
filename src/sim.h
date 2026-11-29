@@ -12,6 +12,13 @@
 #include "cm_public.h"
 #include "bg_public.h"
 #include "cpm.h"
+#include <limits.h>
+
+/* The simulator writes engine structures and reads QVM-shaped state; these
+ * are the layout assumptions its byte-level state files and traces rely on. */
+static_assert( sizeof( float ) == 4, "the simulator assumes 32-bit floats" );
+static_assert( sizeof( int ) == 4, "the simulator assumes 32-bit ints" );
+static_assert( CHAR_BIT == 8, "the simulator assumes 8-bit bytes" );
 
 #ifndef SIM_STEP_MS
 #define SIM_STEP_MS 8
@@ -223,8 +230,8 @@ typedef struct {
 /* the decisive contact of the last simStep, and the last blocking trace
  * it made (which the decisive one usually is not). Thread-local: dp.c,
  * tbeam.c and the parallel sims each step their own runner. */
-extern _Thread_local simContact simStepContact;
-extern _Thread_local simContact simLastContact;
+extern thread_local simContact simStepContact;
+extern thread_local simContact simLastContact;
 
 /* PUFFLING_CRASH: 1 normal (default, the contact classifier), 2 speed (the
  * old pre/post horizontal speed heuristic), 0 off. Read once at
@@ -272,7 +279,7 @@ int simRunTimeMs( const simPlayer *p );
 /* set by a move whose velocity came within simSnapMargin of a .5 rounding
  * tie: the engine may round it the other way. Searches clear it before a
  * step and refuse the move when it is set. Per thread */
-extern _Thread_local int simSnapFragile;
+extern thread_local int simSnapFragile;
 extern float simSnapMargin;
 float simXY(const playerState_t *ps);
 

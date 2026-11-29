@@ -15,5 +15,6 @@ int main( void ) {
 	testFollow();
 	testSearch();
 	testPlan();
+	testXalloc();
 	return UNITY_END();
 }

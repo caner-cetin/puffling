@@ -11,9 +11,12 @@
  * start, so parallel traces never read another thread's marks. The pool
  * lives for the whole process, so a worker's stamp keeps increasing and
  * old marks always sit below it. */
-extern _Thread_local int cmStamp;
+extern thread_local int cmStamp;
 
-#define PAR_MAX 8
+constexpr int PAR_MAX = 8;
+/* cmStamp is an int starting at tid << 28: eight workers fit before the
+ * top worker's 2^28 stamp run reaches INT_MAX. */
+static_assert( PAR_MAX > 0 && PAR_MAX <= 8, "PAR_MAX workers must fit the cmStamp windows" );
 
 typedef struct {
 	parPool *pool;

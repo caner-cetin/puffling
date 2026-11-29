@@ -12,15 +12,19 @@
 #include "search.h"
 #include "stitch.h"
 #include "cpmact.h"
+#include "xalloc.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
 #include <pthread.h>
 
-#define DP_WINDOW 2
-#define DP_TABLE 65536
-#define DP_ACTIONS 200
+constexpr int DP_WINDOW = 2;
+constexpr int DP_TABLE = 65536;
+constexpr int DP_ACTIONS = 200;
+static_assert( DP_WINDOW > 0, "the DP advances by at least one tick" );
+static_assert( DP_TABLE > 0, "the DP hash needs a positive table size" );
+static_assert( DP_ACTIONS > 0, "the DP expansion needs at least one action" );
 
 /* parallel expansion: each worker owns a contiguous parent range and a
  * private child buffer; the merge phase walks threads in order, so the
@@ -123,7 +127,7 @@ static void *dpWorker( void *arg ) {
 	int i, a;
 	/* each worker owns a high-bit range of the collision stamp so
 	 * parallel traces never read each other's visit marks */
-	extern _Thread_local int cmStamp;
+	extern thread_local int cmStamp;
 	if ( ( intptr_t ) job->tid > 0 )
 		cmStamp = ( int )( ( ( intptr_t ) job->tid + 1 ) << 28 );
 	for ( i = job->from; i < job->to; i++ ) {
@@ -210,9 +214,8 @@ static long long dpKey( const simPlayer *p, const refPoint *refs,
 	return key;
 }
 
-long long dpStateKey( const simWorld *w, const simPlayer *p, const refPoint *refs,
+long long dpStateKey( [[maybe_unused]] const simWorld *w, const simPlayer *p, const refPoint *refs,
 	const float *arc, int refCount, int heightKey ) {
-	( void ) w;
 	dpKeyHeight = heightKey >= 0 ? heightKey : 1;
 	return dpKey( p, refs, arc, refCount );
 }
@@ -270,17 +273,13 @@ int searchDP( const simWorld *w, const char *refPath, int maxTicks, int layerCap
 	memset( &act, 0, sizeof( act ) );
 	act.windowTicks = DP_WINDOW;
 
-	curStates = malloc( ( size_t )layerCap * sizeof( dpState ) );
-	kidStates = malloc( ( size_t )layerCap * 60 * sizeof( dpState ) );   /* every child, nothing dropped */
-	curKeys = malloc( ( size_t )layerCap * sizeof( long long ) );
-	kidKeys = malloc( ( size_t )layerCap * 60 * sizeof( long long ) );
-	curHash = malloc( DP_TABLE * sizeof( int ) );
-	kidHash = malloc( DP_TABLE * sizeof( int ) );
-	links = calloc( (unsigned long)(totalLayers), sizeof( dpLink * ) );
-	if ( !curStates || !kidStates || !curKeys || !kidKeys || !curHash || !kidHash || !links ) {
-		fprintf( stderr, "puffling: out of memory for dp\n" );
-		exit( 1 );
-	}
+	curStates = xmallocarray( ( size_t )layerCap, sizeof( dpState ) );
+	kidStates = xmallocarray( ( size_t )layerCap * 60, sizeof( dpState ) );   /* every child, nothing dropped */
+	curKeys = xmallocarray( ( size_t )layerCap, sizeof( long long ) );
+	kidKeys = xmallocarray( ( size_t )layerCap * 60, sizeof( long long ) );
+	curHash = xmallocarray( DP_TABLE, sizeof( int ) );
+	kidHash = xmallocarray( DP_TABLE, sizeof( int ) );
+	links = xcalloc( ( size_t )totalLayers, sizeof( dpLink * ) );
 
 	simInitPlayer( w, &root );
 	curCount = 1;
@@ -336,8 +335,8 @@ int searchDP( const simWorld *w, const char *refPath, int maxTicks, int layerCap
 				jobs[j].from = from;
 				jobs[j].to = to;
 				jobs[j].count = 0;
-				jobs[j].kids = malloc( ( size_t )( to - from ) * DP_ACTIONS * sizeof( dpState ) );
-				jobs[j].keys = malloc( ( size_t )( to - from ) * DP_ACTIONS * sizeof( long long ) );
+				jobs[j].kids = xmallocarray( ( size_t )( to - from ) * DP_ACTIONS, sizeof( dpState ) );
+				jobs[j].keys = xmallocarray( ( size_t )( to - from ) * DP_ACTIONS, sizeof( long long ) );
 				if ( j == 0 || nThreads == 1 ) {
 					dpWorker( &jobs[j] );
 				} else if ( pthread_create( &tid[j], NULL, dpWorker, &jobs[j] ) == 0 ) {
@@ -399,12 +398,12 @@ int searchDP( const simWorld *w, const char *refPath, int maxTicks, int layerCap
 		 * which is much smaller than the child buffer; the two must
 		 * never swap roles or the next merge writes past its end. */
 		if ( layer + 1 >= totalLayers ) break;   /* no room for this layer's links */
-		links[layer + 1] = malloc( ( size_t )( kidCount < layerCap ? kidCount : layerCap ) * sizeof( dpLink ) );
+		links[layer + 1] = xmallocarray( ( size_t )( kidCount < layerCap ? kidCount : layerCap ), sizeof( dpLink ) );
 		{
 			int kept = 0;
 			if ( kidCount > layerCap && diverse ) {
-				dpRank *ranked = malloc( (unsigned long)(kidCount) * sizeof( dpRank ) );
-				unsigned char *keptFlag = calloc( (unsigned long)(kidCount), 1 );
+				dpRank *ranked = xmallocarray( ( size_t )kidCount, sizeof( dpRank ) );
+				unsigned char *keptFlag = xcalloc( ( size_t )kidCount, 1 );
 				int rj;
 				for ( rj = 0; rj < kidCount; rj++ ) {
 					float cross;
@@ -419,7 +418,7 @@ int searchDP( const simWorld *w, const char *refPath, int maxTicks, int layerCap
 					/* band registry: a small open-addressed hash, so the
 					 * first pass is linear instead of quadratic in the
 					 * layer width */
-					int *bandHash = malloc( 65536 * sizeof( int ) );
+					int *bandHash = xmallocarray( 65536, sizeof( int ) );
 					int slot, s;
 					for ( s = 0; s < 65536; s++ ) bandHash[s] = -1;
 					for ( rj = 0; rj < kidCount && kept < layerCap; rj++ ) {
@@ -462,7 +461,7 @@ int searchDP( const simWorld *w, const char *refPath, int maxTicks, int layerCap
 				/* plain rank prune: keep the top layerCap by arc and
 				 * weighted speed; measured better than the band dedupe
 				 * on this course */
-				dpRank *ranked = malloc( (unsigned long)(kidCount) * sizeof( dpRank ) );
+				dpRank *ranked = xmallocarray( ( size_t )kidCount, sizeof( dpRank ) );
 				int rj;
 				for ( rj = 0; rj < kidCount; rj++ ) {
 					float cross;

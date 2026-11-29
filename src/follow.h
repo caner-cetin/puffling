@@ -39,7 +39,7 @@ typedef struct {
 /* Follow one segment from `start`, appending its rows to `out`. The state
  * at the segment end is written to statePath when it is not NULL and
  * returned in res->end. Returns 0 on success. */
-int followSegmentRun( const simWorld *w, const followSegment *cfg,
+[[nodiscard]] int followSegmentRun( const simWorld *w, const followSegment *cfg,
 	const simPlayer *start, plan *out, followResult *res );
 
 /* puffling follow <bsp> --refs LINE [--refs LINE ...]: chain segments, hand

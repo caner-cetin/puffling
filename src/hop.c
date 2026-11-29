@@ -84,8 +84,7 @@ static void obBandsInit( const simWorld *w ) {
 
 /* the drop into the next landing level dead ahead, or -1 when the
  * ground simply continues (no ledge within the probe) */
-static float obLedgeDrop( const simWorld *w, const playerState_t *ps, float headingDeg ) {
-	( void )w;
+static float obLedgeDrop( [[maybe_unused]] const simWorld *w, const playerState_t *ps, float headingDeg ) {
 	static const vec3_t mins = { -15, -15, -24 }, maxs = { 15, 15, 32 };
 	vec3_t start, end;
 	trace_t tr;
@@ -114,8 +113,7 @@ static int obInBands( float drop ) {
  * full jump arc (the origin rises 45.6). Under a ceiling that will
  * not fit the arc, the hop controller must not jump at all: the ramp
  * rides and walk-offs keep working, the slam does not happen. */
-static int hopHeadroomFits( const simWorld *w, const playerState_t *ps ) {
-	( void )w;
+static int hopHeadroomFits( [[maybe_unused]] const simWorld *w, const playerState_t *ps ) {
 	static const vec3_t mins = { -15, -15, -24 }, maxs = { 15, 15, 32 };
 	vec3_t start, end;
 	trace_t tr;
@@ -135,9 +133,9 @@ typedef struct {
 
 /* one closed-form hop: analytic strafe toward `heading`,
  * chaining jumps, until the tick after the next landing (or tickCap) */
-static _Thread_local int lastCrash;
-static _Thread_local int lastSlamCount;
-static _Thread_local float lastSlamLoss;
+static thread_local int lastCrash;
+static thread_local int lastSlamCount;
+static thread_local float lastSlamLoss;
 
 /* The environment switches, read once: getenv in the per-tick loop was 5%
  * of the kragle lattice, and the lattice rolls hops on several threads. */
@@ -226,9 +224,8 @@ float hopGraphSlamLoss( void ) {
  * against the face, so the pmove restores the normal component while the
  * tangent keeps its speed. A face that continues past the window returns
  * zero: committing to it would only defer the clip. */
-static int hopSkimFace( const simWorld *w, const playerState_t *ps, float remain,
+static int hopSkimFace( [[maybe_unused]] const simWorld *w, const playerState_t *ps, float remain,
 	float courseHeading, vec3_t aimOut, int *sideOut ) {
-	( void )w;
 	static const vec3_t mins = { -15, -15, -24 }, maxs = { 15, 15, 32 };
 	vec3_t start, stop, dir, n, t, probeFrom, probeTo;
 	trace_t tr;

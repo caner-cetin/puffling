@@ -3,6 +3,7 @@
 #include "search.h"
 #include "cpmact.h"
 #include "simstate.h"
+#include "xalloc.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -88,7 +89,8 @@ static void followReport( int tick, const simPlayer *pre, const simPlayer *post,
  * up to the last N ticks and re-solves the tail as a depth-N beam: the
  * line cost keeps the path, and the last layer is scored against the
  * segment's final sample, position, height and velocity. */
-#define FOLLOW_TERM_MAX 256
+constexpr int FOLLOW_TERM_MAX = 256;
+static_assert( FOLLOW_TERM_MAX > 0, "the terminal pass needs a positive window" );
 
 typedef struct {
 	simPlayer state;
@@ -213,7 +215,7 @@ static void followTerminal( const simWorld *w, const followSegment *cfg, plan *o
 	free( pool );
 }
 
-int followSegmentRun( const simWorld *w, const followSegment *cfg,
+[[nodiscard]] int followSegmentRun( const simWorld *w, const followSegment *cfg,
 	const simPlayer *start, plan *out, followResult *res ) {
 	followPt *line = NULL;
 	int lineCount = 0;
@@ -593,8 +595,8 @@ int followMain( const simWorld *w, int argc, char **argv ) {
 	}
 
 	{
-		char **statePaths = calloc( ( size_t ) refCount, sizeof( char * ) );
-		int *ticks = calloc( ( size_t ) refCount, sizeof( int ) );
+		char **statePaths = xcalloc( ( size_t ) refCount, sizeof( char * ) );
+		int *ticks = xcalloc( ( size_t ) refCount, sizeof( int ) );
 		int cumulative = 0, s, bad = 0;
 		simPlayer p = start;
 		for ( s = 0; s < refCount; s++ ) {

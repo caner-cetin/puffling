@@ -11,6 +11,7 @@
 #include "nav.h"
 #include "search.h"
 #include "cpmact.h"
+#include "xalloc.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,7 +24,7 @@
  * carries the pure side strafe at its own gain yaw: an aim-relative grid
  * misses it whenever the aim is more than 30 degrees off the velocity,
  * which is every sharp corner of the cpm_1 line. */
-int stitchBuildActions( const simWorld *w, const simPlayer *p, const refPoint *aim, stitchAction *out, int cap ) {
+int stitchBuildActions( [[maybe_unused]] const simWorld *w, const simPlayer *p, const refPoint *aim, stitchAction *out, int cap ) {
 	int n = 0, side, k;
 	/* four jump shapes: never, held from the window's first tick, pressed
 	 * on its last tick, and the landing-aware hop (jumpFrom 2: press the
@@ -34,7 +35,6 @@ int stitchBuildActions( const simWorld *w, const simPlayer *p, const refPoint *a
 	};
 	static const int jumpCount = ( int )( sizeof( jumpPatterns ) / sizeof( jumpPatterns[0] ) );
 	float toAim = (float)((double)(atan2f( aim->y - p->ps.origin[1], aim->x - p->ps.origin[0] ) * 180.0f) / M_PI);
-	( void ) w;
 	{
 		static const float cpmOffsets[] = { 0.0f, 4.0f, 10.0f, 20.0f, 35.0f, 50.0f, 70.0f };
 		static const float aimOffsets[] = { -20.0f, -10.0f, 0.0f, 10.0f, 20.0f };
@@ -112,7 +112,7 @@ void stitchApplyAction( const simWorld *w, simPlayer *p, const stitchAction *a,
  *   [7n]      n itself, so a caller passing another count gets the scans */
 #define ARC_TABLES( n ) ( 7 * ( n ) + 1 )
 float *stitchBuildArc( const refPoint *refs, int refCount ) {
-	float *arc = malloc( ( (unsigned long)(ARC_TABLES( refCount )) ) * sizeof( float ) );
+	float *arc = xmallocarray( ( size_t )ARC_TABLES( refCount ), sizeof( float ) );
 	int i, nextAir, nextWarp;
 	arc[0] = 0;
 	for ( i = 1; i < refCount; i++ ) {
@@ -294,7 +294,7 @@ float stitchProjectLine( const refPoint *refs, const float *arc, int refCount,
 		 * add), so skipping it leaves the index-order strict minimum,
 		 * and with it the result, unchanged. The last answer on this
 		 * thread usually gives that bound. */
-		static _Thread_local int hint;
+		static thread_local int hint;
 		float bound = best;
 		int fast = arcHasTables( arc, refCount );
 		if ( fast && hint >= 0 && hint + 1 < refCount ) {
@@ -364,10 +364,9 @@ void stitchPointAt( const refPoint *refs, const float *arc, int refCount,
 /* the nav graph behind a nav ruler: rebuilt from the map (well under a
  * second), the same graph `puffling nav` drew the ruler from. PUFFLING_NAV_FIELD=0
  * keeps the plain polyline projection for comparison. */
-static void loadNavField( const simWorld *w, const refPoint *refs ) {
+static void loadNavField( const simWorld *w, [[maybe_unused]] const refPoint *refs ) {
 	navParams np;
 	const char *env = getenv( "PUFFLING_NAV_FIELD" );
-	( void )refs;
 	if ( env && !strcmp( env, "0" ) ) return;
 	if ( stitchNavFieldOff ) return;
 	if ( g_nav ) { navFree( g_nav ); g_nav = NULL; }
@@ -398,7 +397,7 @@ int stitchLoadLine( const char *path, const simWorld *w, refPoint **outRefs ) {
 	if ( !f ) return -1;
 	stitchNavMaxLaunch = 0.0f;
 	stitchNavPads = 0;
-	refs = malloc( (unsigned long)(refCap) * sizeof( *refs ) );
+	refs = xmallocarray( ( size_t )refCap, sizeof( *refs ) );
 	while ( fgets( line, sizeof( line ), f ) ) {
 		refPoint r;
 		float airFlag = 0.0f;
@@ -480,7 +479,7 @@ int stitchLoadLine( const char *path, const simWorld *w, refPoint **outRefs ) {
 		r.zone = ( refCount ? refs[refCount-1].zone : 0 ) + r.warp;
 		if ( refCount == refCap ) {
 			refCap *= 2;
-			refs = realloc( refs, (unsigned long)(refCap) * sizeof( *refs ) );
+			refs = xreallocarray( refs, ( size_t )refCap, sizeof( *refs ) );
 		}
 		refs[refCount++] = r;
 	}
@@ -502,7 +501,7 @@ int stitchLoadLine( const char *path, const simWorld *w, refPoint **outRefs ) {
 		ext.zone = refs[refCount-1].zone;
 		if ( refCount == refCap ) {
 			refCap *= 2;
-			refs = realloc( refs, (unsigned long)(refCap) * sizeof( *refs ) );
+			refs = xreallocarray( refs, ( size_t )refCap, sizeof( *refs ) );
 		}
 		refs[refCount++] = ext;
 	}
@@ -566,7 +565,7 @@ static int stitchBody( const simWorld *w, const stitchCfg *cfg, const simPlayer 
 	}
 	g_demoZAware = 0;
 	g_demoZSlack = 160.0f;
-	refs = malloc( (unsigned long)(refCap) * sizeof( *refs ) );
+	refs = xmallocarray( ( size_t )refCap, sizeof( *refs ) );
 	while ( fgets( line, sizeof( line ), f ) ) {
 		refPoint r;
 		r.vx = r.vy = 0;
@@ -585,7 +584,7 @@ static int stitchBody( const simWorld *w, const stitchCfg *cfg, const simPlayer 
 		} else continue;
 		if ( refCount == refCap ) {
 			refCap *= 2;
-			refs = realloc( refs, (unsigned long)(refCap) * sizeof( *refs ) );
+			refs = xreallocarray( refs, ( size_t )refCap, sizeof( *refs ) );
 		}
 		refs[refCount++] = r;
 	}
@@ -601,7 +600,7 @@ static int stitchBody( const simWorld *w, const stitchCfg *cfg, const simPlayer 
 		ext.vy = refs[refCount-1].vy;
 		if ( refCount == refCap ) {
 			refCap *= 2;
-			refs = realloc( refs, (unsigned long)(refCap) * sizeof( *refs ) );
+			refs = xreallocarray( refs, ( size_t )refCap, sizeof( *refs ) );
 		}
 		refs[refCount++] = ext;
 	}

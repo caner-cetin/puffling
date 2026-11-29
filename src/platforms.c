@@ -20,13 +20,14 @@
 #include "plan.h"
 #include "verify.h"
 #include "cJSON.h"
+#include "xalloc.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
 #include <pthread.h>
 
-extern _Thread_local int cmStamp;
+extern thread_local int cmStamp;
 
 static const int dirX[PLAT_DIRS] = { 1, 0, -1, 0 };
 static const int dirY[PLAT_DIRS] = { 0, 1, 0, -1 };
@@ -260,7 +261,7 @@ static long long siteKey( int plat, int ix, int iy ) {
 }
 
 platWorld *platBuild( const simWorld *w, const platParams *prm ) {
-	platWorld *pw = calloc( 1, sizeof( *pw ) );
+	platWorld *pw = xcalloc( 1, sizeof( *pw ) );
 	vec3_t mins, maxs;
 	int ncol, i, d, t, threads = prm->threads > 0 ? prm->threads : 1;
 	colJob cj[64];
@@ -281,9 +282,9 @@ platWorld *platBuild( const simWorld *w, const platParams *prm ) {
 	ncol = pw->nx * pw->ny;
 	if ( threads > 64 ) threads = 64;
 
-	levels = malloc( ( size_t )ncol * PLAT_MAX_LEVELS * sizeof( colLevel ) );
-	counts = calloc( ncol, sizeof( int ) );
-	pw->hazardZ = malloc( ncol * sizeof( float ) );
+	levels = xmallocarray( ( size_t )ncol * PLAT_MAX_LEVELS, sizeof( colLevel ) );
+	counts = xcalloc( ( size_t )ncol, sizeof( int ) );
+	pw->hazardZ = xmallocarray( ( size_t )ncol, sizeof( float ) );
 	for ( t = 0; t < threads; t++ ) {
 		cj[t].pw = pw;
 		cj[t].tid = t;
@@ -295,15 +296,15 @@ platWorld *platBuild( const simWorld *w, const platParams *prm ) {
 	}
 	runThreads( threads, threads, colWorker, cj, sizeof( colJob ) );
 
-	pw->colStart = malloc( ( ncol + 1 ) * sizeof( int ) );
+	pw->colStart = xmallocarray( ( size_t )ncol + 1, sizeof( int ) );
 	pw->nCells = 0;
 	for ( i = 0; i < ncol; i++ ) {
 		pw->colStart[i] = pw->nCells;
 		pw->nCells += counts[i];
 	}
 	pw->colStart[ncol] = pw->nCells;
-	pw->cells = calloc( pw->nCells > 0 ? pw->nCells : 1, sizeof( platCell ) );
-	pw->nb = malloc( ( pw->nCells > 0 ? pw->nCells : 1 ) * sizeof( *pw->nb ) );
+	pw->cells = xcalloc( ( size_t )pw->nCells, sizeof( platCell ) );
+	pw->nb = xmallocarray( ( size_t )pw->nCells, sizeof( *pw->nb ) );
 	for ( i = 0; i < ncol; i++ ) {
 		int k;
 		for ( k = 0; k < counts[i]; k++ ) {
@@ -332,10 +333,10 @@ platWorld *platBuild( const simWorld *w, const platParams *prm ) {
 	 * inside them (one floor normal, and one height when flat), so a ramp
 	 * between two floors is its own platform. Both are numbered by their
 	 * first cell. */
-	par = malloc( ( pw->nCells > 0 ? pw->nCells : 1 ) * sizeof( int ) );
+	par = xmallocarray( ( size_t )pw->nCells, sizeof( int ) );
 	{
 		int pass;
-		int *id = malloc( ( pw->nCells > 0 ? pw->nCells : 1 ) * sizeof( int ) );
+		int *id = xmallocarray( ( size_t )pw->nCells, sizeof( int ) );
 		for ( pass = 0; pass < 2; pass++ ) {
 			int count = 0;
 			for ( i = 0; i < pw->nCells; i++ ) par[i] = i;
@@ -366,13 +367,13 @@ platWorld *platBuild( const simWorld *w, const platParams *prm ) {
 	free( par );
 
 	/* platform statistics */
-	pw->plats = calloc( pw->nPlats > 0 ? pw->nPlats : 1, sizeof( platform ) );
+	pw->plats = xcalloc( ( size_t )pw->nPlats, sizeof( platform ) );
 	{
-		int *runX = malloc( ( pw->nCells > 0 ? pw->nCells : 1 ) * sizeof( int ) );
-		int *runY = malloc( ( pw->nCells > 0 ? pw->nCells : 1 ) * sizeof( int ) );
-		float **heads = calloc( pw->nPlats > 0 ? pw->nPlats : 1, sizeof( float * ) );
-		float **narrow = calloc( pw->nPlats > 0 ? pw->nPlats : 1, sizeof( float * ) );
-		int *fill = calloc( pw->nPlats > 0 ? pw->nPlats : 1, sizeof( int ) );
+		int *runX = xmallocarray( ( size_t )pw->nCells, sizeof( int ) );
+		int *runY = xmallocarray( ( size_t )pw->nCells, sizeof( int ) );
+		float **heads = xcalloc( ( size_t )pw->nPlats, sizeof( float * ) );
+		float **narrow = xcalloc( ( size_t )pw->nPlats, sizeof( float * ) );
+		int *fill = xcalloc( ( size_t )pw->nPlats, sizeof( int ) );
 		/* straight runs along x and y through every cell */
 		for ( i = 0; i < pw->nCells; i++ ) runX[i] = runY[i] = 0;
 		for ( i = 0; i < pw->nCells; i++ ) {
@@ -398,8 +399,8 @@ platWorld *platBuild( const simWorld *w, const platParams *prm ) {
 		}
 		for ( i = 0; i < pw->nCells; i++ ) pw->plats[pw->cells[i].plat].nCells++;
 		for ( i = 0; i < pw->nPlats; i++ ) {
-			heads[i] = malloc( pw->plats[i].nCells * sizeof( float ) );
-			narrow[i] = malloc( pw->plats[i].nCells * sizeof( float ) );
+			heads[i] = xmallocarray( ( size_t )pw->plats[i].nCells, sizeof( float ) );
+			narrow[i] = xmallocarray( ( size_t )pw->plats[i].nCells, sizeof( float ) );
 		}
 		for ( i = 0; i < pw->nCells; i++ ) {
 			platCell *c = &pw->cells[i];
@@ -468,10 +469,10 @@ platWorld *platBuild( const simWorld *w, const platParams *prm ) {
 		long long *keys;
 		int *vals, n = 0;
 		while ( cap < pw->nCells * 2 + 2 ) cap <<= 1;
-		keys = malloc( cap * sizeof( long long ) );
-		vals = malloc( cap * sizeof( int ) );
+		keys = xmallocarray( ( size_t )cap, sizeof( long long ) );
+		vals = xmallocarray( ( size_t )cap, sizeof( int ) );
 		for ( i = 0; i < cap; i++ ) keys[i] = -1;
-		pw->sites = malloc( ( pw->nCells > 0 ? pw->nCells : 1 ) * sizeof( platSite ) );
+		pw->sites = xmallocarray( ( size_t )pw->nCells, sizeof( platSite ) );
 		for ( i = 0; i < pw->nCells; i++ ) {
 			platCell *c = &pw->cells[i];
 			long long k = siteKey( c->plat, c->ix, c->iy );
@@ -1374,10 +1375,12 @@ int platformsMain( const simWorld *w, int argc, char **argv ) {
 		pw = platBuild( w, &prm );
 		if ( sweep ) {
 			platSweep( pw );
-			if ( !getenv( "PUFFLING_NO_PLAT_CACHE" ) ) platCacheWrite( pw, 1 );
+			/* the cache is an optimization: a write failure must not
+			 * abort a build whose result is already in memory */
+			if ( !getenv( "PUFFLING_NO_PLAT_CACHE" ) ) ( void )platCacheWrite( pw, 1 );
 			sweep = 0;   /* already swept and cached */
 		} else if ( !getenv( "PUFFLING_NO_PLAT_CACHE" ) ) {
-			platCacheWrite( pw, 0 );
+			( void )platCacheWrite( pw, 0 );
 		}
 	}
 	if ( hasRouteFrom ) {

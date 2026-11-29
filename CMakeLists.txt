@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-cmake_minimum_required(VERSION 3.16)
+cmake_minimum_required(VERSION 3.21)
 
 # Compile through ccache when it is installed, so build/release,
 # build/engine-cm and the sanitizer builds share one object cache. Without
@@ -20,7 +20,7 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 	message(STATUS "puffling: CMAKE_BUILD_TYPE unset, defaulting to Release")
 endif()
 
-set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD 23)
 set(CMAKE_CXX_STANDARD 17)
 
 include(CheckCCompilerFlag)
@@ -269,6 +269,7 @@ add_executable(puffling_tests
 	test/test_follow.c
 	test/test_search.c
 	test/test_plan.c
+	test/test_xalloc.c
 	third-party/unity/unity.c
 	src/cpmact.c
 	src/plan.c

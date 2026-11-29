@@ -20,7 +20,7 @@ void trap_SnapVector( float *v );
 void BotDrawDebugPolygons( void ( *drawPoly )( int color, int numPoints, float *points ), int value );
 int simLiquidBoxes( vec3_t *mins, vec3_t *maxs, int max );
 int simModelTriggerBoxes( clipHandle_t handle, vec3_t *mins, vec3_t *maxs, int max );
-extern _Thread_local int simSnapFragile;
+extern thread_local int simSnapFragile;
 extern float simSnapMargin;
 
 /* ---- hunk: bump allocator, never freed, matches engine usage in cm_load ---- */
@@ -28,9 +28,8 @@ extern float simSnapMargin;
 static byte *shim_hunk;
 static size_t shim_hunk_used;
 
-void *Hunk_Alloc( size_t size, ha_pref preference ) {
+void *Hunk_Alloc( size_t size, [[maybe_unused]] ha_pref preference ) {
 	byte *p;
-	( void ) preference;
 	if ( !shim_hunk ) {
 		shim_hunk = calloc( 1, SHIM_HUNK_BYTES );
 		if ( !shim_hunk ) {
@@ -81,10 +80,9 @@ typedef struct {
 static shimCvar shim_cvars[SHIM_MAX_CVARS];
 static int shim_numCvars;
 
-cvar_t *Cvar_Get( const char *var_name, const char *var_value, int flags ) {
+cvar_t *Cvar_Get( const char *var_name, const char *var_value, [[maybe_unused]] int flags ) {
 	int i;
 	shimCvar *s;
-	( void ) flags;
 	for ( i = 0; i < shim_numCvars; i++ ) {
 		if ( !strcmp( shim_cvars[i].name, var_name ) ) {
 			return &shim_cvars[i].c;
@@ -104,9 +102,7 @@ cvar_t *Cvar_Get( const char *var_name, const char *var_value, int flags ) {
 	return &s->c;
 }
 
-void Cvar_SetDescription( cvar_t *var, const char *var_description ) {
-	( void ) var;
-	( void ) var_description;
+void Cvar_SetDescription( [[maybe_unused]] cvar_t *var, [[maybe_unused]] const char *var_description ) {
 }
 
 /* ---- filesystem: one plain path, no paks ---- */
@@ -152,9 +148,8 @@ void Com_DPrintf( const char *fmt, ... ) {
 	vfprintf( stdout, fmt, ap );
 	va_end( ap );
 }
-void Com_Error( errorParm_t code, const char *fmt, ... ) {
+void Com_Error( [[maybe_unused]] errorParm_t code, const char *fmt, ... ) {
 	va_list ap;
-	( void ) code;
 	fprintf( stderr, "puffling: " );
 	va_start( ap, fmt );
 	vfprintf( stderr, fmt, ap );
@@ -178,9 +173,7 @@ void BG_AddPredictableEventToPlayerstate( int newEvent, int eventParm, playerSta
 gitem_t bg_itemlist[MAX_ITEMS];
 
 /* cm_patch.c's debug surface hook; the sim never enables it. */
-void BotDrawDebugPolygons( void ( *drawPoly )( int color, int numPoints, float *points ), int value ) {
-	( void ) drawPoly;
-	( void ) value;
+void BotDrawDebugPolygons( [[maybe_unused]] void ( *drawPoly )( int color, int numPoints, float *points ), [[maybe_unused]] int value ) {
 }
 
 /* A brush model's header bounds are not always its trigger brushes: the BSP

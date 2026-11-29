@@ -34,9 +34,8 @@ static float clampf( float v, float lo, float hi ) {
 
 /* yaw delta at tick t given control points every cpEvery ticks; clamped
  * so the last control point holds past the segment end */
-static float deltaAt( const float *deltas, int dims, int cpEvery, int t, int segLen ) {
+static float deltaAt( const float *deltas, int dims, [[maybe_unused]] int cpEvery, int t, int segLen ) {
 	float f;
-	( void )cpEvery;
 	int i0, i1;
 	if ( dims <= 0 ) return 0;
 	if ( dims == 1 ) return deltas[0];

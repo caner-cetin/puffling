@@ -1594,7 +1594,7 @@ navGraph *navCacheLoad( const simWorld *w, const char *bspPath, const navParams 
 	return g;
 }
 
-int navCacheWrite( const navGraph *g, const simWorld *w, const char *bspPath, const navParams *p ) {
+[[nodiscard]] int navCacheWrite( const navGraph *g, const simWorld *w, const char *bspPath, const navParams *p ) {
 	std::string path = navCachePath( w, bspPath, p );
 	std::error_code ec;
 	std::filesystem::path parent = std::filesystem::path( path ).parent_path();
@@ -1750,7 +1750,7 @@ extern "C" navGraph *navOpen( const simWorld *w, const char *bspPath, const navP
 
 /* PUFFLING_NAV_EDGES="x y z": the floor under that origin, its cost-to-go and
  * its edges. Call after navSolve, which is where the fields appear. */
-extern "C" void navDebugEdges( const navGraph *g, const simWorld *w ) {
+extern "C" void navDebugEdges( const navGraph *g, [[maybe_unused]] const simWorld *w ) {
 	const char *env = getenv( "PUFFLING_NAV_EDGES" );
 	char seeds[1024];
 	if ( !env || !*env ) return;
@@ -1775,7 +1775,6 @@ extern "C" void navDebugEdges( const navGraph *g, const simWorld *w ) {
 		printf( "  pair -> %.0f %.0f z %.1f: jumpOpen %d need %.0f\n", (double)(g->x[(unsigned long)(b)]), (double)(g->y[(unsigned long)(b)]), (double)(g->z[(unsigned long)(b)]), jumpOpen( g, a, b, &need ), (double)(need) );
 	}
 	}
-	( void ) w;
 }
 
 /* PUFFLING_NAV_COMPONENT="x y z[;x y z...]": the room each origin stands in.
@@ -1950,7 +1949,7 @@ static void reportGaps( const navGraph *g ) {
 	}
 }
 
-extern "C" int navWriteRuler( const navGraph *g, const simWorld *w, const char *path, const float *from ) {
+extern "C" [[nodiscard]] int navWriteRuler( const navGraph *g, const simWorld *w, const char *path, const float *from ) {
 	if ( g->legs < 2 ) return -1;
 	float spawn[3] = { w->spawnOrigin[0], w->spawnOrigin[1], w->spawnOrigin[2] };
 	int a = locate( g, from ? from : spawn );
@@ -2093,7 +2092,7 @@ extern "C" int navWriteRuler( const navGraph *g, const simWorld *w, const char *
 	return ( int )keep.size();
 }
 
-extern "C" int navWriteFieldPng( const navGraph *g, int leg, const char *path, float zmin, float zmax ) {
+extern "C" [[nodiscard]] int navWriteFieldPng( const navGraph *g, int leg, const char *path, float zmin, float zmax ) {
 	if ( leg < 0 || leg >= g->legs ) return -1;
 	float maxD = 0;
 	for ( float d : g->dist[leg] ) if ( d < kInf ) maxD = std::max( maxD, d );

@@ -121,8 +121,7 @@ static int gCtlConn = -1;
 static char gCtlDir[PATH_MAX];
 static char gCtlPath[PATH_MAX];
 
-static void onSignal( int sig ) {
-	( void ) sig;
+static void onSignal( [[maybe_unused]] int sig ) {
 	gInterrupted = 1;
 }
 

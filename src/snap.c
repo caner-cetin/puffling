@@ -4,7 +4,7 @@
 #include <math.h>
 
 void trap_SnapVector( float *v );
-extern _Thread_local int simSnapFragile;
+extern thread_local int simSnapFragile;
 extern float simSnapMargin;
 
 /* The engine's game syscall G_SNAPVECTOR calls Sys_SnapVector. The oDFe
@@ -13,7 +13,7 @@ extern float simSnapMargin;
  * float promoted to double. rintf matches it bit for bit. The model used
  * to round ties away from zero; at an exact -2246.5 the engine kept -2246
  * and the sim took -2247 (kragle 48,448 ms, row 4540). */
-_Thread_local int simSnapFragile;
+thread_local int simSnapFragile;
 float simSnapMargin = 0.02f;   /* on by default: a plan that steps on a .5 tie is a coin flip in the engine */
 
 void trap_SnapVector( float *v ) {

@@ -26,9 +26,8 @@ struct cmaJob {
 	int dim;
 };
 
-extern "C" void cmaEvalRange( void *arg, int tid, int from, int to ) {
+extern "C" void cmaEvalRange( void *arg, [[maybe_unused]] int tid, int from, int to ) {
 	cmaJob *j = ( cmaJob * )arg;
-	( void )tid;
 	for ( int r = from; r < to; r++ ) {
 		Candidate &c = j->sols->get_candidate( r );
 		c.set_x( j->candidates->col( r ) );
@@ -48,8 +47,7 @@ void *cmaNew( int dim, const double *x0, double sigma, int iters,
 		CMAParameters<> cmaparams( vx0, sigma, -1, seed );
 		cmaparams.set_quiet( true );
 		cmaparams.set_max_iter( iters ? iters : 300 );
-		FitFunc ff = [ = ]( const double *x, const int &n ) {
-			( void )n;
+		FitFunc ff = [ = ]( const double *x, [[maybe_unused]] const int &n ) {
 			return func( x, dim, ctx );
 		};
 		CMAStrategy<CovarianceUpdate> strategy( ff, cmaparams );

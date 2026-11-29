@@ -23,7 +23,7 @@ float simSlamSpeed = 150.0f;
 /* the pmove's velocity during the trace callback: read for the closing
  * speed, never written. NULL means the trace is not a pmove move (a
  * probe from the tool, the rocket flight), so it records no contact. */
-static _Thread_local const playerState_t *simTracePs;
+static thread_local const playerState_t *simTracePs;
 
 /* every blocking trace of the last step, in call order. The pmove makes
  * at most about eleven per step (ground, four slide bumps, three step-up
@@ -38,12 +38,13 @@ typedef struct {
 	int contents, surfaceFlags, entityNum;
 	float closing;
 } simCand;
-#define SIM_CAND_MAX 16
-static _Thread_local simCand simCands[SIM_CAND_MAX];
-static _Thread_local int simCandCount;
+constexpr int SIM_CAND_MAX = 16;
+static_assert( SIM_CAND_MAX > 0, "the contact buffer needs at least one slot" );
+static thread_local simCand simCands[SIM_CAND_MAX];
+static thread_local int simCandCount;
 
-_Thread_local simContact simStepContact;
-_Thread_local simContact simLastContact;
+thread_local simContact simStepContact;
+thread_local simContact simLastContact;
 
 static void simRecordContact( const trace_t *tr ) {
 	simCand *c;
@@ -149,7 +150,7 @@ static void simClassifyStep( simPlayer *p, const vec3_t preOrigin, const vec3_t 
  * brush model. The sim's world trace did not, and the notes' "the pmove
  * never collides with them" was this gap. The current model is the brush
  * box shifted by the bob phase at the sim's own clock. */
-static _Thread_local int simNowSteps;
+static thread_local int simNowSteps;
 
 static void simMoverOffset( const simMover *m, int steps, vec3_t ofs ) {
 	float t = ( float )steps * ( float )simStepMs * 0.001f;
@@ -232,11 +233,10 @@ static float simMoverClip( const simWorld *w, const vec3_t start, const vec3_t e
 }
 
 static void simTrace( trace_t *results, const vec3_t start, const vec3_t mins, const vec3_t maxs,
-	const vec3_t end, int passEntityNum, int contentMask ) {
+	const vec3_t end, [[maybe_unused]] int passEntityNum, int contentMask ) {
 	vec3_t mnormal = { 0, 0, 0 };
 	qboolean mstart = qfalse;
 	float mfrac;
-	( void )passEntityNum;
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wcast-qual"
 	/* CM_BoxTrace's mins/maxs are not const, but it only reads them. */
@@ -278,8 +278,7 @@ int simNearLiquid( const vec3_t point ) {
 	return 0;
 }
 
-static int simPointContents( const vec3_t point, int passEntityNum ) {
-	( void ) passEntityNum;
+static int simPointContents( const vec3_t point, [[maybe_unused]] int passEntityNum ) {
 	if ( !simNearLiquid( point ) ) return 0;
 	return CM_PointContents( point, 0 );
 }
@@ -794,7 +793,7 @@ void simInitPlayer( const simWorld *w, simPlayer *p ) {
 	simInitPlayerAt( w, p, w->spawnOrigin, w->spawnYaw );
 }
 
-void simPlacePlayer( const simWorld *w, simPlayer *p, const vec3_t origin, float yaw ) {
+void simPlacePlayer( [[maybe_unused]] const simWorld *w, simPlayer *p, const vec3_t origin, float yaw ) {
 	memset( p, 0, sizeof( *p ) );
 	p->ps.pm_type = PM_NORMAL;
 	VectorCopy( origin, p->ps.origin );
@@ -812,7 +811,6 @@ void simPlacePlayer( const simWorld *w, simPlayer *p, const vec3_t origin, float
 	p->steps = 0;
 	p->trigSteps = -1;
 	p->lastTeleport = -1;
-	( void ) w;
 }
 
 void simInitPlayerAt( const simWorld *w, simPlayer *p, const vec3_t origin, float yaw ) {

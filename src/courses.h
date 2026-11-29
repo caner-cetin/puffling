@@ -33,7 +33,7 @@ typedef struct {
 
 void coursesFree( tasCourses *c );
 /* Returns 0 on success; on failure writes a message to err and frees out. */
-int coursesLoad( const char *path, tasCourses *out, char *err, size_t errSize );
+[[nodiscard]] int coursesLoad( const char *path, tasCourses *out, char *err, size_t errSize );
 const tasCourse *coursesFind( const tasCourses *c, const char *id );
 /* data/courses.json beside the binary, in the puffling tree, or in the cwd. */
 int coursesDefaultPath( const char *argv0, char *out, size_t outSize );

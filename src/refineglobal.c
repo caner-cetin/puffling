@@ -65,9 +65,8 @@ static void globalEvalMerge( globalCtx *ctx, const globalEvalResult *r );
 static double globalEvalRaw( globalCtx *ctx, const double *x );
 
 #ifdef PUFFLING_HAVE_CMAES
-static double globalEvalShim( const double *x, int n, void *ctx ) {
+static double globalEvalShim( const double *x, [[maybe_unused]] int n, void *ctx ) {
 	globalCtx *g = ( globalCtx * )ctx;
-	( void )n;
 	return globalEvalRaw( g, x );
 }
 #endif
@@ -75,7 +74,6 @@ static double globalEvalShim( const double *x, int n, void *ctx ) {
 #ifdef PUFFLING_HAVE_NLOPT
 static double globalEvalNlopt( unsigned n, const double *x, double *grad, void *ctx ) {
 	globalCtx *g = ( globalCtx * )ctx;
-	( void )n;
 	if ( grad ) memset( grad, 0, sizeof( double ) * n ); /* derivative-free */
 	return globalEvalRaw( g, x );
 }
@@ -244,10 +242,9 @@ static double globalEvalRaw( globalCtx *ctx, const double *x ) {
 	return r.cost;
 }
 
-static void globalEvalRange( void *arg, int tid, int from, int to ) {
+static void globalEvalRange( void *arg, [[maybe_unused]] int tid, int from, int to ) {
 	globalEvalJob *j = ( globalEvalJob * )arg;
 	int k;
-	( void )tid;
 	for ( k = from; k < to; k++ ) {
 		int i = j->offset + k;
 		globalEvalCompute( j->ctx, &j->samples[( size_t )i * (unsigned long)(j->dims)],

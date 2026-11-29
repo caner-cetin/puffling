@@ -5,6 +5,7 @@
 #include "cpmact.h"
 #include "nav.h"
 #include "simstate.h"
+#include "xalloc.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -445,7 +446,7 @@ static void *tbPoolThread( void *arg ) {
 	tbThreadArg *a = ( tbThreadArg * )arg;
 	tbPool *p = a->pool;
 	int seen = 0;
-	extern _Thread_local int cmStamp;
+	extern thread_local int cmStamp;
 	cmStamp = ( int )( ( a->tid + 1 ) << 28 );
 	pthread_mutex_lock( &p->mu );
 	for ( ;; ) {
@@ -581,12 +582,12 @@ static void tbDump( const plan *prefix, tbLink **links, int layer, int idx, cons
 	plan d;
 	tbLink *chain;
 	int k;
-	chain = malloc( sizeof( tbLink ) * ( size_t )layer );
+	chain = xmallocarray( ( size_t )layer, sizeof( tbLink ) );
 	chain[layer - 1] = links[layer][idx];
 	for ( k = layer - 1; k >= 1; k-- ) chain[k - 1] = links[k][chain[k].parent];
 	memset( &d, 0, sizeof( d ) );
 	d.cap = prefix->count + layer;
-	d.rows = malloc( sizeof( planRow ) * ( size_t )d.cap );
+	d.rows = xmallocarray( ( size_t )d.cap, sizeof( planRow ) );
 	memcpy( d.rows, prefix->rows, sizeof( planRow ) * ( size_t )prefix->count );
 	d.count = prefix->count;
 	d.hasSpawnOverride = prefix->hasSpawnOverride;
@@ -620,19 +621,19 @@ int tbeamRun( const tbeamCfg *cfg, const simPlayer *start, plan *out, simPlayer 
 	int width = cfg->width > 0 ? cfg->width : 1024;
 	int threads = cfg->threads > 0 && cfg->threads <= TB_MAX_THREADS ? cfg->threads : 8;
 	int maxKids = width * TB_MAX_ACTIONS;
-	simPlayer *cur = malloc( sizeof( simPlayer ) * (unsigned long)(width) );
-	simPlayer *next = malloc( sizeof( simPlayer ) * (unsigned long)(width) );
-	tbKid *kids = malloc( sizeof( tbKid ) * (unsigned long)(maxKids) );
-	tbRank *rankBuf = malloc( sizeof( tbRank ) * ( size_t )maxKids );
-	tbRank *rankTmp = malloc( sizeof( tbRank ) * ( size_t )maxKids );
-	int *kidCount = malloc( sizeof( int ) * ( size_t )width );
-	uint8_t *kidClass = malloc( ( size_t )maxKids );
-	uint64_t *kidRank = malloc( sizeof( uint64_t ) * ( size_t )maxKids );
-	int *radixCnt = malloc( sizeof( int ) * TB_RADIX );
+	simPlayer *cur = xmallocarray( ( size_t )width, sizeof( simPlayer ) );
+	simPlayer *next = xmallocarray( ( size_t )width, sizeof( simPlayer ) );
+	tbKid *kids = xmallocarray( ( size_t )maxKids, sizeof( tbKid ) );
+	tbRank *rankBuf = xmallocarray( ( size_t )maxKids, sizeof( tbRank ) );
+	tbRank *rankTmp = xmallocarray( ( size_t )maxKids, sizeof( tbRank ) );
+	int *kidCount = xmallocarray( ( size_t )width, sizeof( int ) );
+	uint8_t *kidClass = xmallocarray( ( size_t )maxKids, sizeof( uint8_t ) );
+	uint64_t *kidRank = xmallocarray( ( size_t )maxKids, sizeof( uint64_t ) );
+	int *radixCnt = xmallocarray( ( size_t )TB_RADIX, sizeof( int ) );
 	tbPool pool_;
 	uint64_t *seen = NULL;
 	int seenCap = 1;
-	tbLink **links = calloc( ( size_t )cfg->maxTicks + 2, sizeof( tbLink * ) );
+	tbLink **links = xcalloc( ( size_t )cfg->maxTicks + 2, sizeof( tbLink * ) );
 	int curCount = 1, t, rc = -1;
 	/* the best terminal: its layer, its own link, its state */
 	int termLayer = -1;
@@ -646,12 +647,8 @@ int tbeamRun( const tbeamCfg *cfg, const simPlayer *start, plan *out, simPlayer 
 	int poolCount = 0, wLayers = 0, dumped = 0;
 
 	while ( seenCap < width * 4 ) seenCap <<= 1;
-	seen = malloc( sizeof( uint64_t ) * (unsigned long)(seenCap) );
-	if ( !cur || !next || !kids || !rankBuf || !rankTmp || !kidCount || !kidClass || !kidRank || !radixCnt || !seen || !links ) {
-		fprintf( stderr, "tbeam: out of memory\n" );
-		exit( 1 );
-	}
-	tbPoolStart( &pool_, cfg, kids, kidCount, kidClass, kidRank, threads );
+	seen = xmallocarray( ( size_t )seenCap, sizeof( uint64_t ) );
+		tbPoolStart( &pool_, cfg, kids, kidCount, kidClass, kidRank, threads );
 	memset( &termLink, 0, sizeof( termLink ) );
 	memset( &termState, 0, sizeof( termState ) );
 	cur[0] = *start;
@@ -664,12 +661,8 @@ int tbeamRun( const tbeamCfg *cfg, const simPlayer *start, plan *out, simPlayer 
 		 * crossing is pooled with its own timer, and the timed beam
 		 * starts from the best of them at once */
 		int poolCap = width * 8;
-		pool = malloc( sizeof( tbSeed ) * ( size_t )poolCap );
-		wLinks = calloc( ( size_t )cfg->windupPool + 2, sizeof( tbLink * ) );
-		if ( !pool || !wLinks ) {
-			fprintf( stderr, "tbeam: out of memory\n" );
-			exit( 1 );
-		}
+		pool = xmallocarray( ( size_t )poolCap, sizeof( tbSeed ) );
+		wLinks = xcalloc( ( size_t )cfg->windupPool + 2, sizeof( tbLink * ) );
 		for ( t = 0; t < cfg->windupPool && curCount > 0; t++ ) {
 			int j, kc = 0, kept = 0, i;
 			tbRank *rank;
@@ -706,7 +699,7 @@ int tbeamRun( const tbeamCfg *cfg, const simPlayer *start, plan *out, simPlayer 
 			}
 			rank = tbRankSort( rankBuf, rankTmp, kc, radixCnt );
 			memset( seen, 0, sizeof( uint64_t ) * ( size_t )seenCap );
-			wLinks[t + 1] = malloc( sizeof( tbLink ) * (unsigned long)(width) );
+			wLinks[t + 1] = xmallocarray( ( size_t )width, sizeof( tbLink ) );
 			for ( i = 0; i < kc && kept < width; i++ ) {
 				tbKid *kid = &kids[rank[i].idx];
 				uint64_t key = kid->key | 1u;
@@ -803,7 +796,7 @@ int tbeamRun( const tbeamCfg *cfg, const simPlayer *start, plan *out, simPlayer 
 		}
 		rank = tbRankSort( rankBuf, rankTmp, kc, radixCnt );
 		memset( seen, 0, sizeof( uint64_t ) * ( size_t )seenCap );
-		links[t + 1] = malloc( sizeof( tbLink ) * (unsigned long)(width) );
+		links[t + 1] = xmallocarray( ( size_t )width, sizeof( tbLink ) );
 		for ( i = 0; i < kc && kept < width; i++ ) {
 			tbKid *kid = &kids[rank[i].idx];
 			uint64_t key = kid->key | 1u;
@@ -889,7 +882,7 @@ int tbeamRun( const tbeamCfg *cfg, const simPlayer *start, plan *out, simPlayer 
 
 	if ( termLayer > 0 ) {
 		int L = termLayer, idx, k;
-		tbLink *chain = malloc( sizeof( tbLink ) * ( size_t )L );
+		tbLink *chain = xmallocarray( ( size_t )L, sizeof( tbLink ) );
 		chain[L - 1] = termLink;
 		idx = termLink.parent;
 		for ( k = L - 1; k >= 1; k-- ) {
@@ -900,7 +893,7 @@ int tbeamRun( const tbeamCfg *cfg, const simPlayer *start, plan *out, simPlayer 
 			/* idx is the timed root: its seed's windup goes first */
 			const tbSeed *sd = &pool[idx];
 			int W = sd->layer, wi;
-			tbLink *wc = malloc( sizeof( tbLink ) * ( size_t )W );
+			tbLink *wc = xmallocarray( ( size_t )W, sizeof( tbLink ) );
 			wc[W - 1] = sd->link;
 			wi = sd->link.parent;
 			for ( k = W - 1; k >= 1; k-- ) {

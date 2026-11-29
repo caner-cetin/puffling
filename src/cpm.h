@@ -17,6 +17,6 @@
 
 /* The pmove debug counter is per thread: the beam and the optimizers run
  * pmoves on all workers at once. */
-extern _Thread_local int cpmMoveCount;
+extern thread_local int cpmMoveCount;
 
 #endif

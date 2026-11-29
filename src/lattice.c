@@ -34,7 +34,8 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#define LATTICE_CHUNK 4096
+constexpr int LATTICE_CHUNK = 4096;
+static_assert( LATTICE_CHUNK > 0, "the lattice arena needs a positive chunk size" );
 #define LATTICE_MAX_CHUNKS 128
 #define LATTICE_MAX_CHAIN 8192
 #define LATTICE_NO_NODE UINT32_MAX
@@ -771,7 +772,7 @@ static int latticeMergeVisit( archive *a, int index, void *vctx ) {
 	return 0;
 }
 
-int runLattice( const simWorld *w, const char *ruler, const latticeCfg *cfg, plan *out ) {
+[[nodiscard]] int runLattice( const simWorld *w, const char *ruler, const latticeCfg *cfg, plan *out ) {
 	refPoint *refs;
 	float *arc;
 	int refCount, i, headingCount, tickCap;
