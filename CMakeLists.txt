@@ -57,6 +57,40 @@ if(PUFFLING_AUTO_VAR_INIT)
 	endif()
 endif()
 
+# AddressSanitizer and UndefinedBehaviorSanitizer builds. These are
+# checking builds in separate directories: -fno-sanitize-recover=all stops
+# at the first finding instead of printing and continuing, and the frame
+# pointer and debug info keep a report actionable. LTO and PGO are turned
+# off below because neither combines with the instrumentation. Both
+# options stay off by default; a normal Release build is unchanged.
+option(PUFFLING_ASAN "Build with AddressSanitizer" OFF)
+option(PUFFLING_UBSAN "Build with UndefinedBehaviorSanitizer" OFF)
+
+set(PUFFLING_SANITIZERS "")
+if(PUFFLING_ASAN)
+	list(APPEND PUFFLING_SANITIZERS address)
+endif()
+if(PUFFLING_UBSAN)
+	list(APPEND PUFFLING_SANITIZERS undefined)
+endif()
+if(PUFFLING_SANITIZERS)
+	string(JOIN "," PUFFLING_SANITIZE_LIST ${PUFFLING_SANITIZERS})
+	set(PUFFLING_SANITIZE_FLAG "-fsanitize=${PUFFLING_SANITIZE_LIST}")
+	set(CMAKE_REQUIRED_LINK_OPTIONS "${PUFFLING_SANITIZE_FLAG}")
+	check_c_compiler_flag("${PUFFLING_SANITIZE_FLAG}" PUFFLING_HAS_SANITIZE_C)
+	check_cxx_compiler_flag("${PUFFLING_SANITIZE_FLAG}" PUFFLING_HAS_SANITIZE_CXX)
+	unset(CMAKE_REQUIRED_LINK_OPTIONS)
+	if(NOT PUFFLING_HAS_SANITIZE_C OR NOT PUFFLING_HAS_SANITIZE_CXX)
+		message(FATAL_ERROR "puffling: PUFFLING_ASAN/PUFFLING_UBSAN requested but ${PUFFLING_SANITIZE_FLAG} is unsupported")
+	endif()
+	set(PUFFLING_SANITIZE_OPTIONS
+		"${PUFFLING_SANITIZE_FLAG}"
+		-fno-sanitize-recover=all
+		-fno-omit-frame-pointer
+		-g)
+	message(STATUS "puffling: sanitizers enabled: ${PUFFLING_SANITIZERS}")
+endif()
+
 set(ODFE_CODE ${CMAKE_CURRENT_SOURCE_DIR}/third-party/odfe/code)
 
 # The engine the private TAS runs is the vendored oDFe, and its collision
@@ -141,6 +175,9 @@ include(CheckIPOSupported)
 if(PUFFLING_TSAN)
 	set(PUFFLING_IPO_SUPPORTED FALSE)
 	set(PUFFLING_IPO_MESSAGE "disabled for ThreadSanitizer")
+elseif(PUFFLING_ASAN OR PUFFLING_UBSAN)
+	set(PUFFLING_IPO_SUPPORTED FALSE)
+	set(PUFFLING_IPO_MESSAGE "disabled for sanitizer builds")
 else()
 	check_ipo_supported(RESULT PUFFLING_IPO_SUPPORTED OUTPUT PUFFLING_IPO_MESSAGE LANGUAGES C CXX)
 endif()
@@ -175,6 +212,10 @@ if(CMAKE_BUILD_TYPE STREQUAL "Release")
 	elseif(PUFFLING_TSAN)
 		if(PUFFLING_PGO_HAVE_PROFILE)
 			message(STATUS "puffling: PGO disabled for ThreadSanitizer (profile ignored)")
+		endif()
+	elseif(PUFFLING_ASAN OR PUFFLING_UBSAN)
+		if(PUFFLING_PGO_HAVE_PROFILE)
+			message(STATUS "puffling: PGO disabled for sanitizer builds (profile ignored)")
 		endif()
 	elseif(PUFFLING_AUTO_VAR_INIT)
 		if(PUFFLING_PGO_HAVE_PROFILE)
@@ -387,6 +428,15 @@ if(libcmaes_FOUND AND Eigen3_FOUND)
 		${CMAKE_CURRENT_SOURCE_DIR}/third-party/libcmaes/include
 		${CMAKE_CURRENT_SOURCE_DIR}/third-party/libcmaes/build/include)
 	target_compile_definitions(puffling_navcache_tests PRIVATE PUFFLING_HAVE_CMAES=1)
+endif()
+
+# The sanitizer flags go on both test binaries too: the cache self-test is
+# only worth running when navCacheLoad's reads are instrumented.
+if(PUFFLING_SANITIZE_OPTIONS)
+	foreach(target puffling puffling_tests puffling_navcache_tests)
+		target_compile_options(${target} PRIVATE ${PUFFLING_SANITIZE_OPTIONS})
+		target_link_options(${target} PRIVATE ${PUFFLING_SANITIZE_OPTIONS})
+	endforeach()
 endif()
 
 # Warnings cover puffling's own files only. The vendored engine, Recast,
