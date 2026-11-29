@@ -176,6 +176,65 @@ int stitchNavFieldOff;
 static int g_demoZAware;
 static float g_demoZSlack = 160.0f;
 
+/* Four segments at a time: stitchProjectLine's local window is fifteen
+ * segments wide and every projection evaluates it (a hop roll asks for
+ * one, and the lattice rolls many hops). The lanes carry the same
+ * ex/ey, len2, t, px/py and d arithmetic as projectSeg. The expressions
+ * are written in projectSeg's association order, so the compiler
+ * contracts each lane to the same fma; the scan below still compares
+ * lanes in index order (the strict minimum), and the winner's arclength
+ * gets one scalar sqrtf. A warp chord or a degenerate segment is marked
+ * far in its own lane; it can never win and its s is never taken. */
+typedef float v4f __attribute__((ext_vector_type(4)));
+typedef int v4i __attribute__((ext_vector_type(4)));
+#define STITCH_WARP_REACH 600.0f
+
+/* a lane-wise select without the warning a vector ?: raises; ext_vector
+ * comparison masks are all-ones, so this is the bsl the backend wants */
+static inline v4f stitchSelect( v4i mask, v4f yes, v4f no ) {
+	v4i y = __builtin_bit_cast( v4i, yes );
+	v4i n = __builtin_bit_cast( v4i, no );
+	return __builtin_bit_cast( v4f, ( y & mask ) | ( n & ~mask ) );
+}
+
+static inline void projectSeg4( const refPoint *refs, int i, const float *origin,
+	int zAware, float slack, v4f *dOut, v4f *tOut, v4f *len2Out ) {
+	v4f x0 = { refs[i].x, refs[i+1].x, refs[i+2].x, refs[i+3].x };
+	v4f y0 = { refs[i].y, refs[i+1].y, refs[i+2].y, refs[i+3].y };
+	v4f x1 = { refs[i+1].x, refs[i+2].x, refs[i+3].x, refs[i+4].x };
+	v4f y1 = { refs[i+1].y, refs[i+2].y, refs[i+3].y, refs[i+4].y };
+	v4f ex = x1 - x0;
+	v4f ey = y1 - y0;
+	v4f len2 = ex * ex + ey * ey;
+	v4f dx = origin[0] - x0;
+	v4f dy = origin[1] - y0;
+	v4f t = ( dx * ex + dy * ey ) / len2;
+	v4f px, py, d;
+	v4i special = len2 < 1e-6f;
+	v4i warp = { refs[i+1].warp, refs[i+2].warp, refs[i+3].warp, refs[i+4].warp };
+	v4i zone = { refs[i].zone, refs[i+1].zone, refs[i+2].zone, refs[i+3].zone };
+	v4i far;
+
+	t = __builtin_elementwise_max( t, (v4f){ 0.0f, 0.0f, 0.0f, 0.0f } );
+	t = __builtin_elementwise_min( t, (v4f){ 1.0f, 1.0f, 1.0f, 1.0f } );
+	px = x0 + ex * t - origin[0];
+	py = y0 + ey * t - origin[1];
+	d = px * px + py * py;
+	if ( zAware ) {
+		v4f z0 = { refs[i].z, refs[i+1].z, refs[i+2].z, refs[i+3].z };
+		v4f z1 = { refs[i+1].z, refs[i+2].z, refs[i+3].z, refs[i+4].z };
+		v4f dz = __builtin_elementwise_abs( origin[2] - ( z0 + t * ( z1 - z0 ) ) ) - slack;
+		d = stitchSelect( dz > 0, __builtin_elementwise_fma( 4.0f * dz, dz, d ), d );
+	}
+	special |= warp != 0;
+	d = stitchSelect( special, (v4f){ 1e30f, 1e30f, 1e30f, 1e30f }, d );
+	far = ( zone > 0 ) & ( d > STITCH_WARP_REACH * STITCH_WARP_REACH );
+	d = stitchSelect( far, (v4f){ 1e30f, 1e30f, 1e30f, 1e30f }, d );
+	*dOut = d;
+	*tOut = t;
+	*len2Out = len2;
+}
+
 static float projectSeg( const refPoint *refs, const float *arc, int i, const float *origin, int zAware, float *s ) {
 	float t, px, py, dx, dy, ex, ey, len2, d;
 	/* the chord into a teleport destination is no place on the route:
@@ -186,7 +245,6 @@ static float projectSeg( const refPoint *refs, const float *arc, int i, const fl
 	 * runner stands at the destination, so a runner still before the
 	 * pad that happens to be nearer the far section's line (kragle's 78
 	 * north bar, 3,000 units from 89) has made no progress there */
-	#define STITCH_WARP_REACH 600.0f
 	ex = refs[i+1].x - refs[i].x;
 	ey = refs[i+1].y - refs[i].y;
 	len2 = ex * ex + ey * ey;
@@ -279,13 +337,31 @@ float stitchProjectLine( const refPoint *refs, const float *arc, int refCount,
 	int i, zAware = refs == g_navRefs || g_demoZAware;
 	float best = 1e30f, bestS = 0, s;
 	int bestSeg = *seg;
+	float slack = refs == g_navRefs ? 160.0f : g_demoZSlack;
 
-	for ( i = *seg - 3; i < *seg + 12; i++ ) {
-		float d;
-		if ( i < 0 ) continue;
-		if ( i + 1 >= refCount ) break;
-		d = projectSeg( refs, arc, i, origin, zAware, &s );
-		if ( d < best ) { best = d; bestS = s; bestSeg = i; }
+	i = *seg - 3;
+	if ( i < 0 ) i = 0;
+	{
+		int end = *seg + 12;
+		if ( end > refCount - 1 ) end = refCount - 1;
+		for ( ; i + 3 < end; i += 4 ) {
+			v4f d4, t4, len24;
+			int k;
+			projectSeg4( refs, i, origin, zAware, slack, &d4, &t4, &len24 );
+			for ( k = 0; k < 4; k++ ) {
+				float d = d4[k];
+				if ( d < best ) {
+					best = d;
+					bestS = arc[i+k] + t4[k] * sqrtf( len24[k] );
+					bestSeg = i + k;
+				}
+			}
+		}
+		for ( ; i < end; i++ ) {
+			float d;
+			d = projectSeg( refs, arc, i, origin, zAware, &s );
+			if ( d < best ) { best = d; bestS = s; bestSeg = i; }
+		}
 	}
 	if ( best > 300 * 300 ) {
 		/* the full rescan, pruned: a segment whose bounding box is
