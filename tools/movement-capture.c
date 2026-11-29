@@ -118,7 +118,7 @@ static void usage( void ) {
 		"  --overlay                         hide the HUD and burn the overlay\n"
 		"  --route <ruler>                    course ruler for the progress bar and minimap\n"
 		"  --look <name|path> --no-look       offline grade before the overlay\n"
-		"  --no-base                          do not fill missing textures from OpenArena\n"
+		"  --no-base                          do not load optional base-game packs\n"
 		"  --follow --no-follow --follow-blend <0-1>\n"
 		"  --smooth --no-smooth --smooth-blend <0-1>\n"
 		"  --gun --no-gun --recorded-gun\n"
@@ -1076,7 +1076,14 @@ int main( int argc, char **argv ) {
 	 * replacements below it, become the base game in this run's home:
 	 * below the mod, so they only fill what defrag lacks. */
 	int have_base = 0;
-	if ( !o.no_base ) {
+	char *retail_pak = xasprintf( "%s/baseq3/pak0.pk3", movement_data );
+	int have_retail_base = !o.no_base && is_file( retail_pak );
+	free( retail_pak );
+	if ( have_retail_base ) {
+		/* Match the gate's local game data. Replacement shaders can change
+		 * fog and other surfaces even when all map textures are present. */
+		fprintf( stderr, "movement-capture: base game from %s/baseq3\n", movement_data );
+	} else if ( !o.no_base ) {
 		char *base_data = xasprintf( "%s/../gamedata", root );
 		char *oa = xasprintf( "%s/baseoa", base_data );
 		char *compat = xasprintf( "%s/compat", base_data );
@@ -1164,7 +1171,7 @@ int main( int argc, char **argv ) {
 	ARG( engine );
 	ARG( "+set" ); ARG( "fs_basepath" ); ARG( movement_data );
 	ARG( "+set" ); ARG( "fs_homepath" ); ARG( work );
-	ARG( "+set" ); ARG( "fs_basegame" ); ARG( have_base ? "baseoa" : "defrag" );
+	ARG( "+set" ); ARG( "fs_basegame" ); ARG( have_retail_base ? "baseq3" : have_base ? "baseoa" : "defrag" );
 	ARG( "+set" ); ARG( "fs_game" ); ARG( "defrag" );
 	ARG( "+set" ); ARG( "net_enabled" ); ARG( "0" );
 	ARG( "+set" ); ARG( "cl_renderer" ); ARG( "opengl" );

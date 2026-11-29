@@ -231,7 +231,9 @@ command at a time:
 - `ramp` interpolates every channel linearly. Command k of the row uses
   `k/(ticks-1)`, so both endpoints are hit exactly. A yaw sweep or a jump
   edge is one row.
-- `#` starts a comment.
+- `#` starts a comment. Plan writers put a `# puffling env v1` header on
+  top that records the physics switches and gravity the plan was made
+  under; reading the plan applies it (`docs/tools-and-traps.md`).
 - `spawn <x> <y> <z> <yaw> ...` is a simulator-only row that starts a plan
   from an arbitrary state. The engine ignores it. A suffix plan uses it to
   replay from the exact state it was searched from.
@@ -264,7 +266,9 @@ Run `puffling` with no arguments for the built-in usage list.
 | `gate` | sim, engine run, demo and per-move compare in one `result.json` |
 | `envelope` | step thresholds, jump apex and double-jump band for a map |
 | `nav` | Recast navigation graph; `--build` writes the cache |
-| `ruler` | automatic ruler from the collision model |
+| `ruler` | automatic ruler from the collision model; `--from-plan P` samples a plan's own line |
+| `rollout --csv F --ruler R` | per-move rows with run time, speed and arc, for `tools/sql.sh` (DuckDB) |
+| `archive` | `add` finished plans' states to the map's archive, `list` them by place and speed |
 | `platforms` | floors as platforms, real pmove flights, a landing-chain route |
 | `launch` | the slowest speed at which a launch lands, or an exact nav-edge policy replay |
 | `arc` | jump schedules from a point or a replayed prefix, including grounded CPM doubles |
@@ -321,7 +325,10 @@ the ruler. `--goal-box x0 x1 y0 y1 z0 z1` makes a grounded landing in the box
 end a route, so a search to a point before the finish converges;
 `--goal-rl`, `--goal-ammo N`, `--goal-speed V` and `--goal-health N` add conditions to it.
 `--h-speed V` must exceed the speed the run reaches, or the heuristic
-overestimates and the search stops early on a poor route. `--stall S`
+overestimates and the search stops early on a poor route. It is not a cap
+on the runner; `--h-speed auto` reruns above the fastest state the search
+saw. `--archive auto` adds merge goals into archived runs
+(`docs/tools-and-traps.md`). `--stall S`
 stops once the best route has not improved for S seconds. `--fan-speed V`
 narrows the heading fan above V ups. `--windup-loop "x,y;x,y;..."` replaces
 the prestart with a beam that laps those gates in order before it may touch
@@ -471,10 +478,12 @@ writes only the mp4 (about 150 MB). `--no-pipe` (or `--avi`, `--mjpeg`,
 <run-dir> <n>` reuse. The demo is deterministic, so capturing it again is
 the usual way to change the overlay.
 
-Each capture run gets OpenArena (`../gamedata/baseoa`, with the Q3MIN GPL
-replacements below it) as its base game, under the `defrag` mod, so a map
+Capture uses the local Quake 3 `current/baseq3` packs when present, matching
+the engine gate. Otherwise it uses OpenArena (`../gamedata/baseoa`, with
+the Q3MIN GPL replacements below it) under the `defrag` mod, so a map
 dropped in as its own pk3 still finds the stock Quake 3 texture names it
-uses; without it kragle-funrun rendered as the engine's default grid.
+uses; without base assets kragle-funrun rendered as the engine's default grid.
+The original packs also preserve stock shader behavior, including fog.
 `tools/capture-compat.shader` aliases names OpenArena lacks (kragle's sky).
 `--no-base` turns this off. The tool lives in `tools/movement-capture.c`
 and `tools/movement-render.c`; it has no site dependency.

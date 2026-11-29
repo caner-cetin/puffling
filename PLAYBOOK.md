@@ -23,13 +23,34 @@ re-deriving the same facts and re-running the same failed searches.
 - `data/<map>.md`: the current state of a routed map. Kragle's is
   `data/kragle-funrun.md`.
 
+## Work without a demo
+
+Assume no demo exists. Most courses we run have a handful of runners on
+the leaderboard and no published demo, so a method that needs one does not
+apply to them.
+
+- **Do not ask the user for a demo.** Not at the start, and not when a
+  search stalls. Route from the map: `info`, `platforms`, the auto ruler,
+  the lattice, the beam, `optim`.
+- **A demo the user supplies is a check, not a line.** Use it to confirm
+  map facts (which skips and nets exist, where the items are, the record's
+  average speed) and to measure the gap. Do not trace its trajectory into
+  a ruler or refs file and follow it tick by tick unless the user asks for
+  exactly that. A copied line cannot beat the record it copies, and it
+  teaches the tools nothing for the next course.
+- **The record time is enough to diagnose.** Divide your plan's distance
+  by the record time ("Compare speeds" below). That needs no demo.
+- **When the tools cannot find the line, say which primitive is missing.**
+  A stalled search on a demo-free course is a tool gap. Report it with the
+  numbers instead of asking for a recording to follow.
+
 ## Diagnose before you search
 
 A long search on a wrong premise is the most expensive mistake here. Before
 running anything longer than a minute:
 
 1. **Compare speeds, not times.** Measure your plan's distance and average
-   speed per segment from its rollout CSV. Divide the same distance by the
+   speed per segment from its rollout CSV (`just tas-sql slowest`). Divide the same distance by the
    record time. If the record's speed is far above yours, the problem is
    the movement law or a missing technique, not the route. Kragle's 65.6 s
    plan was 74,877 units at 1,141 ups; at the record's 1,580 ups the same
@@ -133,11 +154,16 @@ The full commands are in `README.md`. This is the order and the decisions.
    maze. Use `--loose` only when the strict line is wrong for the course,
    and record why.
 4. **Baseline the lattice.** `puffling lattice ... --time 60 --bucket 0.5
-   --headings 21`, then `contacts --ruler` and `rollout --csv`. Gate the
-   plan before believing the time.
-5. **Find the line.** If a demo exists, dump its trajectory (`TAS_DUMP`)
-   and turn it into a refs file. Without a demo, the auto ruler is the
-   line.
+   --headings 21 --h-speed auto`, then `contacts --ruler` and `rollout
+   --csv`. Gate the plan before believing the time. `--h-speed` is the
+   heuristic's divisor, not a cap on the runner: never set it from the
+   record's pace.
+5. **Find the line.** The auto ruler and the `platforms` ruler are the
+   first lines. Compare both by the lattice time. After that the best plan
+   is the line: `just tas-iterate <map> <plan>` samples its ruler
+   (`ruler --from-plan`), searches cuts along it and keeps only faster
+   plans. Do not ask for a demo, and do not trace a supplied one into a
+   refs file unless the user asks ("Work without a demo").
 6. **Beam the line.** `puffling tbeam ... --width 4096 --ahead 0.8
    --ahead-steps 8 --aim 600`. The beam follows a curved human line; the
    hop lattice holds one aim for a whole hop and cuts corners.
@@ -152,25 +178,30 @@ The full commands are in `README.md`. This is the order and the decisions.
    units, the wall is a fixed cost or a deliberate wall turn.
 10. **Gate and publish.** Engine print, `compare` with zero divergent
     moves, the plan under `build/plans/`, and the measured numbers in the
-    task report. Add a just recipe only when the command is reusable.
+    task report. Add every gated plan to the map's archive (`puffling
+    archive <bsp> add <plan>`), so later searches can merge into it
+    (`lattice --archive auto`). Add a just recipe only when the command is
+    reusable.
 
 ## Choosing the search
 
 | search | what it is | when to use it | cost |
 |---|---|---|---|
 | `platforms` | platform graph: real pmove flights between floors, A* over landings | a new stage, or a course whose line is an air chain the ruler and nav cannot draw | under a minute |
-| `tbeam` | per-tick beam, ranked by estimated finish | a known human line, or the auto ruler for a first fast plan | tens of seconds at width 4096 |
+| `tbeam` | per-tick beam, ranked by estimated finish | the auto or `platforms` ruler, for a first fast plan | tens of seconds at width 4096 |
 | `lattice` | ARA* over closed-form hops, threaded | clean routes, slam budgets, suffixes, new maps; with `--goal-box` any partial stage | seconds to a minute |
 | `arc` | one or a few flights from a real prefix state, or a `--hop` chain | a single jump, a rocket jump, a speed build to one takeoff | seconds |
-| `stitch` | follows a demo line with per-tick control | a first plan on a demo course, not a record | seconds |
+| `stitch` | follows a demo line with per-tick control | only when the user asks to follow a supplied demo; never a record | seconds |
 | `hops` | hop graph, one aim per hop | a quick shape or a sanity check | seconds |
 | `dp` | per-tick window lattice | understanding a course, not routine records | minutes to hours |
 | `refine` | per-flight timing after a plan | the last ticks of a plan | seconds |
+| `tas-iterate` | ruler from the best plan, cut lattice, `optim`, repeat | after the first finished plan, instead of a demo line | minutes per round |
+| `lattice --archive` | merge goals into archived finished runs | any search on a map with gated plans | a little per merge replay |
 
 The decision rule:
 
 - **The gap is the path** (the plan is longer or cuts a corner): beam the
-  human line.
+  `platforms` ruler or a hand-corrected auto ruler.
 - **The gap is legality** (a slam must go): lattice with `--crashjunk` or
   `--skims`, and accept the slower clean time.
 - **The gap is one tick** (a ground-friction tick, a late trigger touch):
@@ -233,6 +264,12 @@ it, but do not re-derive the mechanism.
 
 ## Reading a plan
 
+Use the SQL queries before writing a script: `just tas-csv` once per plan,
+then `just tas-sql splits|lead|slowest|contacts` (`docs/tools-and-traps.md`,
+"Asking questions of runs with SQL"). Paste the query and its result into
+`data/<map>.md`, so the next agent reruns it instead of re-deriving it.
+When a search is slow, `just tas-profile` says where the time goes.
+
 - **`rollout --csv`** writes one row per move with time, position,
   velocity, keys and view yaw. It runs past the finish; the `run time` line
   is the timer, not the last row.
@@ -253,6 +290,10 @@ it, but do not re-derive the mechanism.
   `PUFFLING_TRACE_ROCKET=1` prints each rocket's muzzle, trace and push,
   `PUFFLING_TRACE_EXPAND=1` prints the first expansions' hops, and
   `TAS_DUMP=<file>` dumps a demo's trajectory.
+- **Plans carry their switches.** A plan's `# env` header records the
+  switches below that were set when it was written, and reading the plan
+  sets them again. Do not re-export them by hand; a conflict is an error
+  that names the fix.
 - **Behavior switches.** `PUFFLING_THREADS` (lattice pool, default 8),
   `PUFFLING_SIDE_ONLY=1` (the old side-strafe-only hop),
   `PUFFLING_ROCKETS=1|jump` and `PUFFLING_ROCKET_PITCH` (hop rockets),

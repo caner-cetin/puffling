@@ -40,8 +40,19 @@ controller in `src/hop.c`). What matters:
 - **`--h-speed V` must be above the speed the run reaches.** The heuristic
   is distance left over `V`. With the default 1,200 and a runner at 1,600,
   it overestimates, ARA* prunes good states and reports a poor route as
-  converged at epsilon 1.00. Use 2,000 for fast routes. Seen on kragle's
-  start: 7 expansions "converged" at 12,856 ms; with 2,000 it found 12,504.
+  converged at epsilon 1.00. Seen on kragle's start: 7 expansions
+  "converged" at 12,856 ms; with 2,000 it found 12,504.
+  - It is not a speed cap. A low value steers the search toward that pace.
+    Do not set it from a human record: a TAS goes faster than the record,
+    and a record-derived value prunes exactly those states.
+  - Every run prints `fastest state N ups, h-speed V` and warns when a
+    state outran `V`. `--h-speed auto` reruns the search above the fastest
+    state (1.1x, rounded up to 100) until none outruns it, at most four
+    times. On tatmt-s1's auto ruler the default 1,200 gave 11,904 ms with
+    a slam; auto reran at 1,700 and found 11,656 with none, in 17 s
+    instead of 2.
+  - `--record-ms MS` only raises the value: if `V` is under the ruler
+    length over that time, auto mode starts above it and plain mode warns.
 - **It runs to `--time` unless it converges.** A search whose ruler ends
   before the finish can never converge. Give it a goal:
   - `--goal-box x0 x1 y0 y1 z0 z1`: a grounded landing in the box ends a
@@ -98,9 +109,20 @@ A ruler is the polyline the hops aim along and the arc the search counts.
   within 600 units (`STITCH_WARP_REACH`). Without it, a runner beside the
   chord scores the far section as progress (kragle's 78 north bar, 3,000
   units from 89).
-- **Rulers from a plan.** Sampling an engine-gated plan's CSV every 25-40
-  rows gives a ruler that the next search can beat. Add waypoints through
-  items the route must take.
+- **Rulers from a plan.** `puffling ruler <bsp> --from-plan P.tas --out R`
+  replays the plan and writes its line, one point every 64 ms
+  (`--sample-ms`) from the start crossing to the finish, with `# warp`
+  before each teleport destination. `--with-spawn` puts the spawn first,
+  for a lattice that runs its own windup. The next search can beat a
+  plan's own line: bull-highway's 18640 came from the 18832 plan's ruler.
+  Add waypoints through items the route must take.
+- **The self-ruler loop.** `just tas-iterate <map> <seed.tas>` runs that
+  idea to a fixed point (`tools/iterate.sh`): ruler from the best plan,
+  suffix lattice from cuts along it (`--h-speed auto`), `optim`, and keep
+  the result only if the simulator says it is faster. When a round gains
+  nothing it shifts the cuts half a step once, then stops. Rounds and
+  times go to `build/plans/<map>/iterate/progress.tsv`. tatmt-s1 from
+  11,656: 11,384 after one round, two minutes. Sim times; gate the best.
 
 ## arc and launch
 
@@ -202,10 +224,117 @@ run the way an open-loop row edit does. About 5,000 tries a second.
 - A seed that does not finish (or reach its goal) alive is refused.
 - A hop list's `prefix-ticks` counts plan rows (moves minus the 200 settle
   moves). After splicing a shorter prefix in front, subtract the shift.
+- **A multi-root lattice's hop list replays.** The forked windup and cut
+  searches all wrote the same `.hops` path, so the file held whichever
+  child exited last, and `optim`'s seed died. Each child now writes its own
+  and the parent keeps the chosen one. The children also write exact
+  floats now; the 4-decimal copy the parent re-rolled could differ from
+  the run the child found.
+- **A merged plan's hop list ends in `suffix <plan> <cmd>`.** `optim`
+  rolls the hops, then the archived commands, so it tunes the hops before
+  the merge point while the tail stays fixed (see the archive below).
 
 Kragle, all sim then engine: the late-section seed 52,392 ms went to
 52,032 in 60 s, better than the 150 s lattice (52,144). The 48,608 ms route
 came from the chain progress `optim` -> lattice -> finish `optim`.
+
+## The plan archive and merge goals
+
+`puffling archive <bsp> add P.tas...` replays each finished plan and
+stores a state every 2 commands (`--every`) from the start crossing to the
+finish in `build/plans/<map>/archive.tsv`, with a copy of the plan under
+`archive/` named by its run time and content hash. Re-adding a plan
+replaces its rows. `archive <bsp> list` prints each plan's fastest state;
+with `--near x y r` (and `--min-speed V`) it prints every state there,
+fastest run first, with the `steps` that `lattice --prefix <plan>
+--cut-tick <steps> --cut-step 1000000` hands over at.
+
+`lattice --archive auto` (or a path) adds merge goals, the LMPC safe set
+of `docs/research.md`. A search state within `--merge-pos` (24 units) and
+`--merge-vel` (40 ups) of an archived state, with the same ground flag,
+replays that run's remaining commands open loop. A finish from that replay
+counts like any other, priced at its real time. Each archived state is
+replayed again only when a cheaper search state arrives. The output plan
+is the hops plus the archived tail, and its hop list ends in `suffix`.
+Reopt is skipped for a merged plan: it would change the state the tail
+was verified from.
+
+- The archive keys each state by the replay rules (`PUFFLING_POWERUPS`,
+  `PUFFLING_LOCKSTEP`, `PUFFLING_NO_SETTLE`, gravity) and the BSP
+  checksum. A lattice loads only the rows recorded under its own rules.
+  The hop-controller switches do not split it.
+- A merge finds a run only where a new prefix reaches an archived state
+  sooner. On tatmt-s1 it found the archived 11,384 ms run after 49
+  expansions (0.14 s). On bull-highway the 18,832 plan never reaches an
+  18,640 state sooner (the closest is 16 ms later), so cuts on it merge
+  into nothing faster. That is the right answer, not a failure.
+- Archive every gated plan. The archive is what lets the next agent
+  continue from the best states instead of starting over.
+
+## Plans carry their rules
+
+Every plan writer records the switches set in the process under a
+`# puffling env v1` header (`# env PUFFLING_RAMP_JUMP=1`, `# gravity 750`;
+the list is `planEnvNames` in `src/plan.c`). Every command that reads a
+plan argument applies its header first. A recorded switch the process
+lacks is set, with a note on stderr. A different value, a switch the
+plan was made without, or another gravity is an error that names the fix.
+`PUFFLING_ENV_ANY=1` replays anyway, for a deliberate comparison. Plans
+without the header are not checked. The engine skips the comment rows.
+This exists because `PUFFLING_RAMP_JUMP`, `PUFFLING_POWERUPS` and
+`PUFFLING_LOCKSTEP` had to be repeated by hand for search, `optim` and the
+gate, and a forgotten one re-rolled the hops under other physics.
+
+## Asking questions of runs with SQL
+
+Splits, plan-against-plan leads and slow segments are queries, not
+scripts. `just tas-csv <map> <plan> <ruler>` writes the plan's rows and
+contacts under `build/plans/<map>/csv/`. Rollout rows carry `run` (ms from
+the start line, empty before it), `started`, `finished`, `speed`,
+`grounded`, and `arc` and `cross` along the ruler. `contacts --csv` writes
+every blocking contact with its class, loss and `pm`. `tools/sql.sh` (`just
+tas-sql`) runs a query in `queries/` through DuckDB, with name=value pairs
+as its variables:
+
+| query | variables | answers |
+|---|---|---|
+| `splits` | `csv` (a glob), `step` | ms at every `step` units of arc, one column per plan, and the finish |
+| `lead` | `a`, `b`, `step` | B minus A at each mark, what A gained or lost per segment, both speeds, the five worst segments |
+| `slowest` | `csv`, `step`, `top` | one plan's segments by average speed, slowest first, with ground share |
+| `contacts` | `csv`, `top` | wall, entity and graze contacts after the start, worst loss first |
+| `profile` | `csv`, `top` | a Tracy export's zones by self time |
+
+Compare plans only on CSVs made with the same ruler. The arc is the
+running maximum, so a projection that jumps back does not move a split.
+An inline query works too: `tools/sql.sh "SELECT ..." csv=...`. The
+archive (`archive.tsv`, tab-separated) and the gate's `result.json` read
+straight into DuckDB with `read_csv` and `read_json`. On bull-highway,
+`lead a=<18640 csv> b=<18832 csv> step=2000` shows the 18640 plan losing
+128 ms before arc 2000 and gaining it back by arc 6000.
+
+## Profiling with Tracy
+
+`just tas-profile <name> <puffling args>` builds `build/profile/` with
+Tracy zones (`-DPUFFLING_TRACY=ON`), records a trace with `tracy-capture`
+on port 8099 (Tracy's 8086 is the arena's TAS report server), exports it
+with `tracy-csvexport` and prints the zones by self time. Nothing opens a
+window. The default build has no Tracy code (`src/prof.h`).
+
+- Zones: `hop roll`, `lattice expand`, `lattice roll` (the parallel part;
+  its self time is the main thread waiting for the slowest worker),
+  `lattice merge`, `optim roll`, `optim round`, `tbeam expand`. Plots:
+  `lattice open`, `lattice states`, `lattice best`, `optim best`,
+  `tbeam layer`. Worker threads are named `par N`.
+- `PROFILE_HOT=1` adds a `simStep` zone: about 5 million calls in a 2 s
+  lattice, a 17 MB trace. It splits a hop roll into movement and the hop
+  controller's own logic.
+- `pct` sums over threads, so it passes 100 on a parallel search.
+- A forked fan or multi-cut search profiles only its parent. Profile one
+  root (`--windup K`, or `--cut-tick N --cut-step 1000000`).
+- tatmt-s1's auto-ruler lattice (2.1 s): 49,321 hop rolls at 235 us each
+  carry the run; the main thread waits 147 ms (7%) on the slowest worker.
+  With `PROFILE_HOT=1`, `simStep` is 76% of a hop roll and the controller
+  between moves 24%.
 
 ## The engine gate
 

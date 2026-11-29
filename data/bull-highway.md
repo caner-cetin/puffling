@@ -9,6 +9,7 @@ World record: 18.416 s.
 
 | plan (build/plans/) | sim ms | engine ms | walls | verdict |
 |---|---|---|---|---|
+| `bh-z-h15-o300.tas` | 18640 | 18640 | | VALIDATION PASS (OpenGL gate), loop windup + the l4 ruler tail |
 | `bh-n-t19500-opt.tas` | 18824 | 18824 | | VALIDATION PASS (OpenGL gate), loop windup + ramp double |
 | `bh-rj-c0-opt.tas` | 18848 | 18856 | 0 slams | VALIDATION PASS (OpenGL gate), ramp double |
 | `bh-rj-cuts.tas` | 19016 | 19024 | 0 slams | VALIDATION PASS |
@@ -214,6 +215,78 @@ Searches that failed on the record's line:
   line.
 - Forcing jump mode 1 on every hop of the right-lane plan changes nothing
   except hop 8 (the ramp), where the later hops then die.
+
+## The 18640 plan (bh-z-h15-o300)
+
+The plan is faster than the 18.544 demo from y 11225 to the finish and
+slower only in the first 3,225 units. Splits (ms from the start line):
+
+| y | record | 18640 plan | gap |
+|---|---|---|---|
+| -1775 | 2386 | 2524 | 138 |
+| 225 | 4135 | 4305 | 171 |
+| 1225 | 4933 | 5120 | 187 |
+| 3225 | 7000 | 7192 | 192 |
+| 6225 | 9250 | 9440 | 189 |
+| 11225 | 12256 | 12449 | 194 |
+| 13225 | 13390 | 13551 | 161 |
+| 16225 | 15010 | 15152 | 141 |
+| 22225 | 18041 | 18146 | 104 |
+| finish | 18544 | 18640 | 96 |
+
+The middle and tail gained on the record: the plan was 192 ms behind at
+y 3225 and 96 behind at the line, so it made up 96 ms over the last
+20,000 units.
+
+How it was made (all with `PUFFLING_RAMP_JUMP=1`):
+
+1. The loop windup plan `bh-wb4-opt.tas` (18824's prefix) was cut at its
+   y 8225 flight and searched on `ruler-bh-wr.txt` with the default fan,
+   then `optim --time 150`: `bh-p-wr8225-o150.tas`, 18792.
+2. A ruler was sampled from the L4 windup's own optimised plan
+   (`bh-wl4b5-best-o300.tas`, 18832): `ruler-bh-l4o.txt`, 64 ms samples.
+   That plan's opening reaches y -1775 at 2394 (8 ms behind the record)
+   and its second half carries 1,845 to 2,140 ups, more than the record.
+3. `bh-p-wr8225-o150` was cut at arc 8170 of that ruler (tick 2272,
+   2462 3274, 1,384 ups) and searched with `--headings 15
+   --heading-range 120`: 18728. The same cut with 31 headings at
+   `--heading-range 150` gives 18720; 11, 21 and 41 headings land at
+   19.0 to 19.5 s. The fan picks the basin.
+4. `optim --time 300` took it to 18640. Two more seeds stop at the same
+   18640, and the two other basins optimise to 18656, so this is a flat
+   local optimum.
+
+The gain is the ruler, not the search budget. A ruler sampled from a plan
+that is itself fast in the second half makes the hop controller chase that
+line. The record's own ruler from a cut at y 8225 gives 18792
+(`bh-p-wr8225-o150`); the l4o ruler from a cut at y 3274 gives 18640.
+Sampling a plan's own ruler and cutting at a landing is a cheap iteration:
+a lattice is seconds, and `optim` pays for itself (104 ms on one seed,
+64 on another).
+
+Openings tried and rejected (all keep the L1 band-4 prefix):
+
+| search | result |
+|---|---|
+| L4 gates `1380,-3920;1210,-4100;1310,-4520`, band 5, 730 ups at vz 72 | full lattice 19080, optim 19032 |
+| L4 gates, band 6, 672 ups at vz 150 | 19240 (one slam) |
+| L3 gates `1400,-3950;1200,-4150;1210,-4460;1310,-4500`, band 6, 685 | 19176 |
+| L1 band 6 on `ruler-bh-n18792.txt`, 668 ups | 19264 |
+| the L4 windup on the stitched ruler (record to y 3200, then the 18640 line) | 19080 and 19552 |
+| cutting the L4 optimised plan at its y 3225, 4117 or 2755 landing on `ruler-bh-l4o.txt` | 19080 each |
+| cutting the 18640 plan at arcs 7095 to 7900 (l4o ruler) | 19000 to 19528 |
+| grafting its own tail rows after the L4 opening's y 3274 row | dies at y 4065 |
+
+The faster crossing does not survive: `bh-hy-1279.tas` reaches y -1775 in
+2355 (31 ms ahead of the record) and y 3225 in 7135, but its state there
+carries 1,354 ups against 1,384 and every tail search from it lands at
+19080. The 8170 cut is the only state that searches well, and the wider
+fans at the same cut converge on it.
+
+`--goal-box` did not terminate any run in this build, even with a box
+around the cut state or the whole map: the hop roll ends on a takeoff,
+not on a landing, so the grounded test never fires. Do not use it for a
+partial stage on this map.
 
 ## Map
 

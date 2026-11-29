@@ -170,6 +170,10 @@ consecutive hops together. Its progress objective (`--at-tick`) is the one
 that broke kragle's pool and ramp problems: kragle went from 52,144 to
 48,608 ms in the engine.
 
+`lattice --archive` is items 2 and 4: merge goals into archived runs and
+the archive itself (`docs/tools-and-traps.md`, "The plan archive"). Its
+tolerance is a fixed box (24 units, 40 ups), not yet measured per section.
+
 ## What to build, in order
 
 1. **`refine`**, the bxt-rs optimizer over hop lists: the lattice writes
