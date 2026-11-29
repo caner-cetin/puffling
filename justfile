@@ -16,14 +16,16 @@ tas-client:
     cmake -S third-party/odfe -B build/odfe -DCMAKE_BUILD_TYPE=Release
     cmake --build build/odfe -j8
 
-# Build the DeFRaG movement simulator and optimizer.
+# Build the DeFRaG movement simulator and optimizer. Release builds use
+# the cached Clang PGO profile in build/pgo; a missing profile is trained
+# once when a BSP is available, and a checkout without a BSP still builds.
+# Normal build: Release with or without a cached PGO profile.
 tas-sim:
-    cmake -S . -B build/release -DCMAKE_BUILD_TYPE=Release
-    cmake --build build/release -j8
+    tools/pgo-build.sh --if-missing
 
 # Retrain the PGO profile from the current sources, then rebuild Release.
 # Instrumented build, ~30-60 s bounded training run, llvm-profdata merge.
-# Run after a meaningful hot-path change; the profile is otherwise cached.
+# Run after a meaningful hot-path change; tas-sim reuses the cached profile.
 tas-pgo:
     tools/pgo-build.sh --force
 

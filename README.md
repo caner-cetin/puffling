@@ -61,6 +61,24 @@ The default binary is `build/release/puffling`. The same commands by hand:
     cmake --build build/release -j8
     ./build/release/puffling_tests
 
+Release builds are profile-guided by default. `just tas-sim` uses the
+cached Clang profile in `build/pgo/puffling.profdata` when it exists and
+trains one with `tools/pgo-build.sh` when it does not. Training builds an
+instrumented simulator in `build/pgo-gen`, runs a bounded set of replay,
+lattice, tbeam, platforms and nav work (about 30-60 s) over a BSP from
+`build/data` or `PUFFLING_PGO_BSP`, merges the counters with
+`xcrun llvm-profdata`, and then builds Release. With no BSP it prints a
+message and produces a normal build, so a fresh checkout still works.
+Any direct Release configure, including `build/engine-cm`, picks up an
+existing profile; non-Release, ThreadSanitizer and
+`PUFFLING_AUTO_VAR_INIT` builds do not.
+
+The profile is cached, not regenerated on every build. Regenerate it with
+`just tas-pgo` after a meaningful change to a hot path. A stale profile
+only makes Clang warn that it is out of date; the build still succeeds.
+PGO changes code layout and inlining, not arithmetic: the movement
+sources keep `-ffp-contract=off`, and plans remain byte-identical.
+
 The suite has 16 tests. Every input is built in memory: the tests call the
 pure movement, scoring and plan helpers directly and need no game data, no
 plan files and no subprocess. The engine gate is the integration check and
