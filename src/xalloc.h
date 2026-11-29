@@ -8,8 +8,18 @@
 #define PUFFLING_XALLOC_H
 
 #include <stdckdint.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
+
+/* macOS malloc, calloc and realloc return 16-byte-aligned blocks. The
+ * wrappers never return null, so the optimizer may carry that alignment
+ * into the callers. Other hosted C allocators only promise max_align_t. */
+#if defined(__APPLE__)
+#define XALLOC_ALIGNMENT 16
+#else
+#define XALLOC_ALIGNMENT _Alignof(max_align_t)
+#endif
 
 [[nodiscard]] __attribute__(( malloc, alloc_size( 1 ), returns_nonnull ))
 static inline void *xmalloc( size_t size ) {
@@ -18,7 +28,7 @@ static inline void *xmalloc( size_t size ) {
 		fprintf( stderr, "puffling: out of memory allocating %zu bytes\n", size );
 		exit( 1 );
 	}
-	return p;
+	return __builtin_assume_aligned( p, XALLOC_ALIGNMENT );
 }
 
 /* malloc( count * size ), with the product checked before the request */
@@ -45,7 +55,7 @@ static inline void *xcalloc( size_t count, size_t size ) {
 		fprintf( stderr, "puffling: out of memory allocating %zu bytes\n", bytes );
 		exit( 1 );
 	}
-	return p;
+	return __builtin_assume_aligned( p, XALLOC_ALIGNMENT );
 }
 
 /* realloc( ptr, count * size ), with the product checked before the
@@ -65,7 +75,7 @@ static inline void *xreallocarray( void *ptr, size_t count, size_t size ) {
 		fprintf( stderr, "puffling: out of memory allocating %zu bytes\n", bytes );
 		exit( 1 );
 	}
-	return p;
+	return __builtin_assume_aligned( p, XALLOC_ALIGNMENT );
 }
 
 #endif
