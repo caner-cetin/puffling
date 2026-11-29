@@ -21,8 +21,15 @@ tas-sim:
     cmake -S . -B build/release -DCMAKE_BUILD_TYPE=Release
     cmake --build build/release -j8
 
+# Retrain the PGO profile from the current sources, then rebuild Release.
+# Instrumented build, ~30-60 s bounded training run, llvm-profdata merge.
+# Run after a meaningful hot-path change; the profile is otherwise cached.
+tas-pgo:
+    tools/pgo-build.sh --force
+
 # The gate build. It links the same oDFe collision trace as the simulator;
 # the separate directory keeps the historical gate command and binary.
+# It is a Release build of the same target, so it uses the cached profile.
 tas-gate-build:
     cmake -S . -B build/engine-cm -DCMAKE_BUILD_TYPE=Release
     cmake --build build/engine-cm -j8

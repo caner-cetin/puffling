@@ -150,6 +150,58 @@ else()
 	message(STATUS "puffling: interprocedural optimization unavailable: ${PUFFLING_IPO_MESSAGE}")
 endif()
 
+# Profile-guided optimization. `just tas-pgo` trains a profile from the
+# current sources and writes it here; every later Release build of the
+# simulator picks it up. This is a cache path, not an on/off switch: a
+# missing file just means a normal build. The check is deliberately at
+# configure time, so `just tas-sim` rebuilds with the profile as soon as
+# one exists. Only the puffling target uses it: the Unity suite does not
+# share the trained code and would only emit profile-mismatch warnings.
+set(PUFFLING_PGO_PROFILE "${CMAKE_CURRENT_SOURCE_DIR}/build/pgo/puffling.profdata"
+	CACHE FILEPATH "Cached LLVM profile for puffling Release builds (written by tools/pgo-build.sh)")
+
+set(PUFFLING_PGO_ACTIVE FALSE)
+set(PUFFLING_PGO_HAVE_PROFILE FALSE)
+if(PUFFLING_PGO_PROFILE AND EXISTS "${PUFFLING_PGO_PROFILE}")
+	set(PUFFLING_PGO_HAVE_PROFILE TRUE)
+endif()
+
+if(CMAKE_BUILD_TYPE STREQUAL "Release")
+	if(NOT PUFFLING_PGO_PROFILE)
+		# The instrumented profile-generation build clears the path so it
+		# cannot accidentally consume the profile it is about to replace.
+		message(STATUS "puffling: PGO disabled for this build")
+	elseif(PUFFLING_TSAN)
+		if(PUFFLING_PGO_HAVE_PROFILE)
+			message(STATUS "puffling: PGO disabled for ThreadSanitizer (profile ignored)")
+		endif()
+	elseif(PUFFLING_AUTO_VAR_INIT)
+		if(PUFFLING_PGO_HAVE_PROFILE)
+			# The profile describes the normal Release binary, while the
+			# checking build deliberately initializes every automatic
+			# variable to a pattern. Mixing the two changes code generation
+			# for a build whose results are meant to be compared, and its
+			# mismatched functions would only add warnings.
+			message(STATUS "puffling: PGO disabled with PUFFLING_AUTO_VAR_INIT (checking build uses a different binary)")
+		endif()
+	elseif(NOT PUFFLING_PGO_HAVE_PROFILE)
+		message(STATUS "puffling: no PGO profile at ${PUFFLING_PGO_PROFILE}; building without profile-guided optimization (just tas-pgo generates one)")
+	elseif(NOT CMAKE_C_COMPILER_ID MATCHES "Clang" OR NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+		message(STATUS "puffling: PGO profile found but the compiler is not Clang; building without profile-guided optimization")
+	else()
+		set(PUFFLING_PGO_ACTIVE TRUE)
+	endif()
+endif()
+
+if(PUFFLING_PGO_ACTIVE)
+	message(STATUS "puffling: Release PGO profile in use: ${PUFFLING_PGO_PROFILE}")
+	# The profile must be visible at compile time for the frontend branch
+	# weights and at link time for LTO. It changes code layout and inlining,
+	# never arithmetic: the movement sources keep -ffp-contract=off.
+	target_compile_options(puffling PRIVATE "-fprofile-instr-use=${PUFFLING_PGO_PROFILE}")
+	target_link_options(puffling PRIVATE "-fprofile-instr-use=${PUFFLING_PGO_PROFILE}")
+endif()
+
 # The CPM source is the only pmove now, so it uses the standard bg_pmove.c
 # symbol names. src/bg_local.h carries the game-side constants the pmove
 # needs; oDFe ships the client and its shared game header, not the full
