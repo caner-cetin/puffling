@@ -15,7 +15,10 @@
 
 /* ---- shared helpers ---- */
 
-static float speedXY( const playerState_t *ps ) {
+/* hot leaf: two multiplies, an add and a square root, called from every
+ * search loop. The audit already inlined it everywhere; pin it so a cost
+ * change cannot split it back out of those loops. */
+static inline __attribute__(( always_inline )) float speedXY( const playerState_t *ps ) {
 	return sqrtf( ps->velocity[0] * ps->velocity[0] + ps->velocity[1] * ps->velocity[1] );
 }
 

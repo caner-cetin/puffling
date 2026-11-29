@@ -235,11 +235,11 @@ static inline void projectSeg4( const refPoint *refs, int i, const float *origin
 	*len2Out = len2;
 }
 
-/* hot: the per-move progress projection. Every hop key, lattice bucket
- * and stitch tick projects the runner onto the ruler, and its inner
- * loop runs the segment projection several times. */
-__attribute__(( hot ))
-static float projectSeg( const refPoint *refs, const float *arc, int i, const float *origin, int zAware, float *s ) {
+/* hot leaf: the segment projection is the body of stitchProjectLine's
+ * timed loops. It is already inlined at all three call sites; pin it so
+ * the per-tick projection can never become a call. */
+__attribute__(( hot, always_inline ))
+static inline float projectSeg( const refPoint *refs, const float *arc, int i, const float *origin, int zAware, float *s ) {
 	float t, px, py, dx, dy, ex, ey, len2, d;
 	/* the chord into a teleport destination is no place on the route:
 	 * a runner beside it (kragle's 78 north bar beside the t3-to-t7

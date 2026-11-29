@@ -8,10 +8,6 @@
  * they need. */
 int simStepMs = SIM_STEP_MS;
 
-int simGrounded( const playerState_t *ps ) {
-	return ps->groundEntityNum != ENTITYNUM_NONE;
-}
-
 void testPlayer( simPlayer *p, float x, float y, float z,
 	float vx, float vy, float vz, int speed, int grounded ) {
 	memset( p, 0, sizeof( *p ) );

@@ -389,14 +389,19 @@ static int tbActions( const tbeamCfg *cfg, const simPlayer *p, tbLink *out ) {
 
 enum { TB_DEAD, TB_FINISHED, TB_END_ARC, TB_LIVE };
 
-static uint64_t tbRankBits( double v ) {
+/* hot leaf: the beam calls this once per kid to build the radix key; it
+ * is already inlined, and the explicit pin keeps the bit twiddle in the
+ * expansion loop. */
+static inline __attribute__(( always_inline )) uint64_t tbRankBits( double v ) {
 	uint64_t u;
 	if ( v == 0.0 ) v = 0.0; /* -0 ranks with +0, as the double compare had it */
 	memcpy( &u, &v, sizeof( u ) );
 	return ( u >> 63 ) ? ~u : u | 0x8000000000000000ull;
 }
 
-static uint8_t tbClassOf( const tbeamCfg *cfg, const tbKid *kid ) {
+/* hot leaf: two flags and an arc compare per expanded kid. It is already
+ * inlined into tbExpandParent; pin it. */
+static inline __attribute__(( always_inline )) uint8_t tbClassOf( const tbeamCfg *cfg, const tbKid *kid ) {
 	if ( kid->state.dead ) return TB_DEAD;
 	if ( kid->state.finished ) return TB_FINISHED;
 	if ( cfg->endArc > 0.0f && kid->state.started && kid->s >= cfg->endArc ) return TB_END_ARC;

@@ -13,6 +13,7 @@
 #include "bg_public.h"
 #include "cpm.h"
 #include <limits.h>
+#include <math.h>
 
 /* The simulator writes engine structures and reads QVM-shaped state; these
  * are the layout assumptions its byte-level state files and traces rely on. */
@@ -281,7 +282,17 @@ int simRunTimeMs( const simPlayer *p );
  * step and refuse the move when it is set. Per thread */
 extern thread_local int simSnapFragile;
 extern float simSnapMargin;
-float simXY(const playerState_t *ps);
+
+/* hot leaf: the horizontal speed test runs in every hop, beam and lattice
+ * booking. The out-of-line call showed up 46 times in the linked binary;
+ * always_inline folds it into those callers so the square root stays in
+ * their own instruction stream. The expression is unchanged (two
+ * multiplies, an add and sqrtf), and every caller here builds with the
+ * same contraction flags as sim.c, so the floating-point result is the
+ * same as the out-of-line definition. */
+static inline __attribute__(( always_inline )) float simXY( const playerState_t *ps ) {
+	return sqrtf( ps->velocity[0] * ps->velocity[0] + ps->velocity[1] * ps->velocity[1] );
+}
 
 /* box trace against the world, engine sv_world semantics (entityNum set) */
 void simTraceBox( trace_t *tr, const vec3_t start, const vec3_t end,
@@ -295,6 +306,11 @@ int simModelTriggerBoxes( clipHandle_t handle, vec3_t *mins, vec3_t *maxs, int m
 /* Engine traps the movement code calls; shim.c provides them. */
 void trap_SnapVector( float *v );
 void BotDrawDebugPolygons( void ( *drawPoly )( int color, int numPoints, float *points ), int value );
-int simGrounded( const playerState_t *ps );
+/* hot leaf: a one-field predicate called at every state check in the
+ * searches and stitches. The baseline linked binary kept 63 out-of-line
+ * calls to it; always_inline makes each one a load and test. */
+static inline __attribute__(( always_inline )) int simGrounded( const playerState_t *ps ) {
+	return ps->groundEntityNum != ENTITYNUM_NONE;
+}
 
 #endif

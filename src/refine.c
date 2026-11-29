@@ -28,7 +28,8 @@ static float rngNormal( void ) {
 	return ( s - 2.0f ) * 1.732f;
 }
 
-static float clampf( float v, float lo, float hi ) {
+/* hot leaf: the refiner clamps every sample; already inlined, pinned. */
+static inline __attribute__(( always_inline )) float clampf( float v, float lo, float hi ) {
 	return v < lo ? lo : v > hi ? hi : v;
 }
 

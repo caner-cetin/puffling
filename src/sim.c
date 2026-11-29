@@ -310,13 +310,9 @@ void simTraceBox( trace_t *tr, const vec3_t start, const vec3_t end,
 	tr->entityNum = tr->fraction != 1.0f ? ENTITYNUM_WORLD : ENTITYNUM_NONE;
 }
 
-int simGrounded( const playerState_t *ps ) {
-	return ps->groundEntityNum != ENTITYNUM_NONE;
-}
-
-float simXY( const playerState_t *ps ) {
-	return sqrtf( ps->velocity[0] * ps->velocity[0] + ps->velocity[1] * ps->velocity[1] );
-}
+/* simGrounded and simXY live in sim.h as always_inline leaves: every
+ * search tick calls them and the call overhead was visible in the linked
+ * binary. */
 
 /* ---- entity string: spawn point and the timer triggers ---- */
 
