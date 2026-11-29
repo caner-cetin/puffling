@@ -11,7 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-__attribute__(( malloc, alloc_size( 1 ), returns_nonnull ))
+[[nodiscard]] __attribute__(( malloc, alloc_size( 1 ), returns_nonnull ))
 static inline void *xmalloc( size_t size ) {
 	void *p = malloc( size ? size : 1 );
 	if ( !p ) {
@@ -22,7 +22,7 @@ static inline void *xmalloc( size_t size ) {
 }
 
 /* malloc( count * size ), with the product checked before the request */
-__attribute__(( malloc, alloc_size( 1, 2 ), returns_nonnull ))
+[[nodiscard]] __attribute__(( malloc, alloc_size( 1, 2 ), returns_nonnull ))
 static inline void *xmallocarray( size_t count, size_t size ) {
 	size_t bytes;
 	if ( ckd_mul( &bytes, count, size ) ) {
@@ -32,7 +32,7 @@ static inline void *xmallocarray( size_t count, size_t size ) {
 	return xmalloc( bytes );
 }
 
-__attribute__(( malloc, alloc_size( 1, 2 ), returns_nonnull ))
+[[nodiscard]] __attribute__(( malloc, alloc_size( 1, 2 ), returns_nonnull ))
 static inline void *xcalloc( size_t count, size_t size ) {
 	size_t bytes;
 	void *p;
@@ -52,7 +52,7 @@ static inline void *xcalloc( size_t count, size_t size ) {
  * request; a failed request is fatal, so the old block is not leaked
  * past the exit.  This is deliberately not malloc: the result may alias
  * ptr, and ptr's contents survive the call. */
-__attribute__(( alloc_size( 2, 3 ), returns_nonnull ))
+[[nodiscard]] __attribute__(( alloc_size( 2, 3 ), returns_nonnull ))
 static inline void *xreallocarray( void *ptr, size_t count, size_t size ) {
 	size_t bytes;
 	void *p;
