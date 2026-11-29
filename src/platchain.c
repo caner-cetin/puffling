@@ -34,7 +34,6 @@
 
 #define CHAIN_TICK_CAP   160
 #define CHAIN_RUN_TICKS  8      /* a grounded edge rolls this many ticks */
-#define CHAIN_HSPEED     1200.0f /* the value's top speed, ups */
 #define CHAIN_MAX_EDGES  256
 #define CHAIN_MAX_NODES  600000
 
@@ -581,7 +580,7 @@ static int chainRollBeam( const chain *c, const chainNode *from, float aimX, flo
 				: bearing;
 			int grounded = simGrounded( ps );
 			int jumpOk = 0, presOk = 0;
-			int side, oi, jv, nJv;
+			int side, oi, jv;
 			static const float offs[EDGE_OFFS] = { -45.0f, -22.0f, 0.0f, 22.0f, 45.0f };
 			if ( grounded ) {
 				vec3_t n;
@@ -740,7 +739,7 @@ static int chainRollBeam( const chain *c, const chainNode *from, float aimX, flo
 			n++;
 			at = pool[at.parent];
 		}
-		out->cmds = malloc( sizeof( chainCmd ) * ( n ? n : 1 ) );
+		out->cmds = malloc( sizeof( chainCmd ) * ( size_t )( n ? n : 1 ) );
 		for ( k = 0; k < n; k++ ) out->cmds[k] = rev[n - 1 - k];
 		out->nCmds = n;
 		out->state = bestTerm.p;
@@ -782,7 +781,7 @@ static int chainRollBeam( const chain *c, const chainNode *from, float aimX, flo
 			n++;
 			at = pool[at.parent];
 		}
-		out->cmds = malloc( sizeof( chainCmd ) * ( n ? n : 1 ) );
+		out->cmds = malloc( sizeof( chainCmd ) * ( size_t )( n ? n : 1 ) );
 		for ( k = 0; k < n; k++ ) out->cmds[k] = rev[n - 1 - k];
 		out->nCmds = n;
 		out->state = bestLand.p;
@@ -836,7 +835,7 @@ static int chainRollFixed( const chain *c, const chainNode *from, float aimX, fl
 			else yaw = searchAnalyticYaw( ps, sideFixed, bearing );
 		} else {
 			vec3_t nn;
-			int near = searchLandingPlane( w, ps, 3, nn );
+			qboolean near = searchLandingPlane( w, ps, 3, nn );
 			int ride = near && searchSlopeRedirect( ps, nn ) > 270.0f;
 			press = ps->velocity[2] < 0.0f && near && !ride ? 1 : 0;
 			up = press ? 127 : 0;

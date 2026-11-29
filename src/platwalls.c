@@ -42,10 +42,6 @@ typedef struct {
 	float hit[3];
 } faceStamp;
 
-static float dot2( const float *a, const float *b ) {
-	return a[0] * b[0] + a[1] * b[1];
-}
-
 static int cmpStamp( const void *pa, const void *pb ) {
 	const faceStamp *a = pa, *b = pb;
 	if ( a->nx != b->nx ) return a->nx - b->nx;
@@ -120,7 +116,7 @@ void platExtractFaces( platWorld *pw ) {
 		}
 	}
 
-	qsort( st, nSt, sizeof( faceStamp ), cmpStamp );
+	qsort( st, ( size_t )nSt, sizeof( faceStamp ), cmpStamp );
 
 	/* group by plane, then split on a gap along the face */
 	pw->nFaces = 0;
@@ -132,7 +128,7 @@ void platExtractFaces( platWorld *pw ) {
 		pw->faces = NULL;
 		pw->faceSamples = NULL;
 		while ( g < nSt ) {
-			int e = g + 1, c0, c1;
+			int e = g + 1, c0;
 			while ( e < nSt && st[e].nx == st[g].nx && st[e].ny == st[g].ny
 				&& st[e].nz == st[g].nz && st[e].nd == st[g].nd ) e++;
 			c0 = g;

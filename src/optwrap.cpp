@@ -68,7 +68,7 @@ void *cmaNew( int dim, const double *x0, double sigma, int iters,
 		CMASolutions sols = strategy.get_solutions();
 		Candidate best = sols.best_candidate();
 		dVec bx = best.get_x_dvec();
-		double *out = ( double * )malloc( dim * sizeof( double ) );
+		double *out = ( double * )malloc( ( size_t )dim * sizeof( double ) );
 		for ( int i = 0; i < dim; i++ )
 			out[i] = bx[i];
 		/* pack the achieved value in front of the vector */

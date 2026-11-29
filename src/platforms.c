@@ -221,7 +221,7 @@ static int cmpFloat( const void *a, const void *b ) {
 
 static float medianOf( float *v, int n ) {
 	if ( n <= 0 ) return 0.0f;
-	qsort( v, n, sizeof( float ), cmpFloat );
+	qsort( v, ( size_t )n, sizeof( float ), cmpFloat );
 	return v[n / 2];
 }
 
@@ -230,11 +230,11 @@ static void runThreads( int threads, int n, void *( *fn )( void * ), void *jobs,
 	int started[64], i;
 	if ( threads > 64 ) threads = 64;
 	for ( i = 1; i < n && i < threads; i++ )
-		started[i] = pthread_create( &tid[i], NULL, fn, ( char * )jobs + i * jobSize ) == 0;
+		started[i] = pthread_create( &tid[i], NULL, fn, ( char * )jobs + ( size_t )i * jobSize ) == 0;
 	fn( jobs );
 	for ( i = 1; i < n && i < threads; i++ ) {
 		if ( started[i] ) pthread_join( tid[i], NULL );
-		else fn( ( char * )jobs + i * jobSize );
+		else fn( ( char * )jobs + ( size_t )i * jobSize );
 	}
 }
 
@@ -685,7 +685,7 @@ typedef struct {
 static void picPut( pic *im, int x, int y, int r, int g, int b ) {
 	unsigned char *p;
 	if ( x < 0 || y < 0 || x >= im->w || y >= im->h ) return;
-	p = im->px + ( ( size_t )y * im->w + x ) * 3;
+	p = im->px + ( ( size_t )y * ( size_t )im->w + ( size_t )x ) * 3;
 	p[0] = ( unsigned char )r; p[1] = ( unsigned char )g; p[2] = ( unsigned char )b;
 }
 
@@ -732,7 +732,7 @@ int platWriteTop( const platWorld *pw, const char *path, float scale ) {
 	im.y0 = pw->y0;
 	im.w = ( int )ceilf( pw->nx * C / scale );
 	im.h = ( int )ceilf( pw->ny * C / scale );
-	im.px = calloc( ( size_t )im.w * im.h * 3, 1 );
+	im.px = calloc( ( size_t )im.w * ( size_t )im.h * 3, 1 );
 	for ( i = 0; i < pw->nCells; i++ ) {
 		if ( pw->cells[i].z < zmin ) zmin = pw->cells[i].z;
 		if ( pw->cells[i].z > zmax ) zmax = pw->cells[i].z;
@@ -749,11 +749,11 @@ int platWriteTop( const platWorld *pw, const char *path, float scale ) {
 	}
 	/* cells low to high, so the top of a stack shows */
 	n = pw->nCells;
-	order = malloc( ( n > 0 ? n : 1 ) * sizeof( int ) );
+	order = malloc( ( size_t )( n > 0 ? n : 1 ) * sizeof( int ) );
 	for ( i = 0; i < n; i++ ) order[i] = i;
 	{
 		/* counting order by z bucket keeps it deterministic and cheap */
-		int buckets = 256, *cnt = calloc( buckets + 1, sizeof( int ) ), *tmp = malloc( ( n > 0 ? n : 1 ) * sizeof( int ) );
+		int buckets = 256, *cnt = calloc( ( size_t )( buckets + 1 ), sizeof( int ) ), *tmp = malloc( ( size_t )( n > 0 ? n : 1 ) * sizeof( int ) );
 		for ( i = 0; i < n; i++ ) {
 			int b = ( int )( ( pw->cells[i].z - zmin ) / ( zmax - zmin + 1.0f ) * buckets );
 			cnt[b + 1]++;
@@ -763,7 +763,7 @@ int platWriteTop( const platWorld *pw, const char *path, float scale ) {
 			int b = ( int )( ( pw->cells[i].z - zmin ) / ( zmax - zmin + 1.0f ) * buckets );
 			tmp[cnt[b]++] = i;
 		}
-		memcpy( order, tmp, n * sizeof( int ) );
+		memcpy( order, tmp, ( size_t )n * sizeof( int ) );
 		free( tmp );
 		free( cnt );
 	}
@@ -852,7 +852,7 @@ int platWriteSide( const platWorld *pw, const char *path, float scale ) {
 	im.scale = scale;
 	im.w = ( int )ceilf( span / scale );
 	im.h = ( int )ceilf( ( zmax - zmin ) / scale ) + 1;
-	im.px = calloc( ( size_t )im.w * im.h * 3, 1 );
+	im.px = calloc( ( size_t )im.w * ( size_t )im.h * 3, 1 );
 	for ( i = 0; i < pw->nCells; i++ ) {
 		const platCell *c = &pw->cells[i];
 		int r, g, b;

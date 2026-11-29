@@ -414,7 +414,7 @@ static void *sweepWorker( void *arg ) {
 			int ok = outward( j->pw, c, h ), q = 0;
 			for ( a = 0; a < ( int )( sizeof( sweepSpeeds ) / sizeof( int ) ); a++ )
 				for ( b = 0; b < ( int )( sizeof( sweepModes ) / sizeof( int ) ); b++, q++ ) {
-					platFlight *f = &j->out[( ( size_t )i * FLIGHT_HEADINGS + h ) * SWEEP_PER_HEADING + q];
+					platFlight *f = &j->out[( ( size_t )i * FLIGHT_HEADINGS + ( size_t )h ) * SWEEP_PER_HEADING + ( size_t )q];
 					if ( !ok ) {
 						memset( f, 0, sizeof( *f ) );
 						f->landCell = -1;
@@ -585,13 +585,13 @@ void platSweep( platWorld *pw ) {
 		pw->edges = xreallocarray( pw->edges, ( size_t )tcap, sizeof( platEdge ) );
 	}
 	for ( int ti = 0; ti < pw->w->nTeleports; ti++ ) {
-		const simTeleport *t = &pw->w->teleports[ti];
+		const simTeleport *tp = &pw->w->teleports[ti];
 		float o[3], d[3];
 		int tc, dc, from, to;
 		platEdge *ed;
-		o[0] = ( t->mins[0] + t->maxs[0] ) * 0.5f;
-		o[1] = ( t->mins[1] + t->maxs[1] ) * 0.5f;
-		o[2] = t->boxMaxs[0][2];
+		o[0] = ( tp->mins[0] + tp->maxs[0] ) * 0.5f;
+		o[1] = ( tp->mins[1] + tp->maxs[1] ) * 0.5f;
+		o[2] = tp->boxMaxs[0][2];
 		/* the player drops into the trigger from the lowest platform
 		 * above it; that platform is the edge's from side, and a reset
 		 * back onto the same platform is a valid self edge */
@@ -602,13 +602,13 @@ void platSweep( platWorld *pw ) {
 			if ( ix >= 0 && iy >= 0 && ix < pw->nx && iy < pw->ny ) {
 				col = iy * pw->nx + ix;
 				for ( k = pw->colStart[col]; k < pw->colStart[col + 1]; k++ )
-					if ( pw->cells[k].z > t->boxMaxs[0][2]
+					if ( pw->cells[k].z > tp->boxMaxs[0][2]
 						&& ( fc < 0 || pw->cells[k].z < pw->cells[fc].z ) )
 						fc = k;
 			}
 			tc = fc;
 		}
-		VectorCopy( t->dest, d );
+		VectorCopy( tp->dest, d );
 		dc = platCellBelow( pw, d );
 		if ( tc < 0 || dc < 0 ) continue;
 		from = pw->cells[tc].plat;
@@ -625,13 +625,13 @@ void platSweep( platWorld *pw ) {
 		ed->drop = o[2] - d[2];
 		VectorCopy( o, ed->launch );
 		VectorCopy( d, ed->land );
-		ed->headingMin = ed->headingMax = t->angles[1];
+		ed->headingMin = ed->headingMax = tp->angles[1];
 		ed->lmins[0] = ed->lmaxs[0] = o[0];
 		ed->lmins[1] = ed->lmaxs[1] = o[1];
 		if ( getenv( "PUFFLING_VERBOSE" ) )
 			printf( "teleport edge %d: from %d to %d cells %d %d\n", ti, from, to, tc, dc );
 	}
-	qsort( pw->edges, pw->nEdges, sizeof( platEdge ), cmpEdge );
+	qsort( pw->edges, ( size_t )pw->nEdges, sizeof( platEdge ), cmpEdge );
 	printf( "platforms: swept %d flights from %d launch sites, %d platform pairs connected\n",
 		pw->swept, n, pw->nEdges );
 	free( keys );
@@ -861,7 +861,7 @@ static int relax( search *s, int site, float v, float hd, float g, int parent, i
 }
 
 static const runMemo *getRun( search *s, int site, int dir ) {
-	int *slot = &s->runIndex[( size_t )site * RUN_DIRS + dir];
+	int *slot = &s->runIndex[( size_t )site * RUN_DIRS + ( size_t )dir];
 	if ( *slot < 0 ) {
 		if ( s->nRuns == s->capRuns ) {
 			s->capRuns = s->capRuns ? s->capRuns * 2 : 4096;
@@ -1385,10 +1385,10 @@ int platRoute( platWorld *pw, const char *rulerOut, const char *landingsOut ) {
 		printf( "platforms: route %d steps (%d flights, %d runs, %d wall contacts), %.0f units, estimate %.3f s (%.0f ups average)\n",
 			pw->routeLen, flights, runs, walls, path, pw->routeTime, path / ( pw->routeTime > 0 ? pw->routeTime : 1 ) );
 		if ( pw->routeWallTurns > 0 ) {
-			int w, turns = 0;
+			int wi, turns = 0;
 			float lost = 0.0f;
-			for ( w = 0; w < pw->routeLen; w++ ) {
-				const platStep *st = &pw->route[w];
+			for ( wi = 0; wi < pw->routeLen; wi++ ) {
+				const platStep *st = &pw->route[wi];
 				if ( st->type != PLAT_STEP_WALL ) continue;
 				turns++;
 				lost += pw->flights[st->flight].wallLoss;
